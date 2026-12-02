@@ -5059,7 +5059,11 @@ Clusters with significant compositional differences are labelled with two asteri
 
 '
   cat(sprintf(plotlab, comptestused))
-  print(composition_plots[[lab]])
+  if (!is.null(composition_plots[[lab]])) {
+    print(composition_plots[[lab]])
+  } else {
+    cat("\n\nNo composition heatmap was drawn for this comparison.\n\n")
+  }
   
   
   
@@ -5291,7 +5295,7 @@ if(Pseudobulk_mode == T){
 
 
 
-compslen <- 1:nrow(comps)
+compslen <- seq_len(nrow(comps))
 compidx = 1 #for testing
 
 
@@ -5357,7 +5361,9 @@ DEplots_comps <- lapply(compslen, function(compidx){
   
   
   ### at least one DEG must be present ###
-  numdegs <- numdegs[ (numdegs[,1] > 0) | (numdegs[,2] > 0) , ] 
+  # drop = FALSE: one cluster must stay a matrix, and zero clusters must not
+  # enter the loop as 1:0
+  numdegs <- scDAPP:::.clusters_with_significant_degs(numdegs)
   
   
   #make sure all samples from pmd are in the mlist...
@@ -5365,7 +5371,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
   
   #for each cluster, get the up/dn DEGs
   i = 3
-  clustres <- lapply(1:nrow(numdegs), function(i){
+  clustres <- lapply(seq_len(nrow(numdegs)), function(i){
     
     clustlab <- rownames(numdegs)[i]
     m <- scDAPP::filter_significant_de_results(
@@ -5759,7 +5765,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
   
   ### for each cluster, make a heatmap of the DEGs using single-cell data
   i=3
-  cluster_de_heatmap_l <- lapply(1:length(clustres), function(i){
+  cluster_de_heatmap_l <- lapply(seq_along(clustres), function(i){
     
     
     #get DEGs
@@ -5797,144 +5803,135 @@ DEplots_comps <- lapply(compslen, function(compidx){
       sample_metadata = sample_metadata
     )
     
-    #get cluster cells; order by c1 then c2
-    md <- sobjint@meta.data
-    mdclust <- md[md$seurat_clusters == cluster_noprefix,]
-    mdclust <- mdclust[mdclust$Condition %in% c(c1, c0),]
-    mdclust$Condition <- factor(mdclust$Condition, levels = c(c1, c0))
-    mdclust <- mdclust[order(mdclust$Condition), ]
-    
-    clustcells <- rownames(mdclust)
-    
-    #get matrix of DEGs of cells from this cluster
-    mat <- Seurat::GetAssayData(
+    # Cells in this cluster and comparison. A cluster with DEG rows but no
+    # cells here cannot be drawn (Heatmap rejects a zero-column split).
+    assay_mat <- Seurat::GetAssayData(
       sobjint,
       assay = int_config$de_wilcox_assay,
       layer = int_config$de_wilcox_slot
     )
-    mat <- mat[match(m$gene_symbol, rownames(mat)),clustcells,drop=F]
-    
-    
-    #scale matrix
-    mat <- as.matrix(mat)
-    rownames(mat) <- make.unique(as.character(m$gene_symbol))
-    mat <- t(scale(t(mat)))
-    
-    #restrict range
-    mat[mat > 5 ] <- 5
-    mat[mat < -5] <- -5
-    
-    hm_de_clust <- Heatmap(mat, 
-                           show_column_names = F, 
-                           cluster_column_slices = F, cluster_columns = F,
-                           cluster_row_slices = F, cluster_rows = F,
-                           show_row_names = ifelse(nrow(mat)<=50, yes = T, no = F), 
-                           name = paste0('Scaled\n', int_config$de_wilcox_assay, '\nValues'), 
-                           column_split = mdclust$Condition, 
-                           row_split = factor(sign(m$logFC), levels = c(1,-1)),
-                           border_gp = gpar(col = "black", lwd = 1)
-                           
-    )
-    
-    pdf(NULL)
-    hm_de_clust <- invisible(
-      draw(hm_de_clust, 
-           column_title = paste0(lab, '\n', str_to_title(cluster) ),
-           row_title = 'Log Fold Change Sign')
-    )
-    dev.off()
-    
-    
-    
+    md <- sobjint@meta.data
+    mdclust <- md[md$seurat_clusters == cluster_noprefix, , drop = FALSE]
+    mdclust <- mdclust[mdclust$Condition %in% c(c1, c0), , drop = FALSE]
+    mdclust$Condition <- factor(mdclust$Condition, levels = c(c1, c0))
+    mdclust <- mdclust[order(mdclust$Condition), , drop = FALSE]
+    clustcells <- rownames(mdclust)
+    clustcells <- clustcells[clustcells %in% colnames(assay_mat)]
+    mdclust <- mdclust[clustcells, , drop = FALSE]
+
+    genes_hm <- as.character(m$gene_symbol)
+    m_hm <- m[!is.na(genes_hm) & genes_hm %in% rownames(assay_mat), , drop = FALSE]
+
+    hm_de_clust <- NULL
+    if (nrow(m_hm) && length(clustcells)) {
+      mat <- as.matrix(assay_mat[as.character(m_hm$gene_symbol), clustcells, drop = FALSE])
+      rownames(mat) <- make.unique(as.character(m_hm$gene_symbol))
+      mat <- scDAPP:::.prepare_deg_heatmap_matrix(mat)
+      if (!is.null(mat)) {
+        heat_name <- if (ncol(mat) >= 2L) {
+          paste0("Scaled\n", int_config$de_wilcox_assay, "\nValues")
+        } else {
+          paste0(int_config$de_wilcox_assay, "\nValues")
+        }
+        hm_de_clust <- Heatmap(
+          mat,
+          show_column_names = FALSE,
+          cluster_column_slices = FALSE, cluster_columns = FALSE,
+          cluster_row_slices = FALSE, cluster_rows = FALSE,
+          show_row_names = nrow(mat) <= 50,
+          name = heat_name,
+          column_split = mdclust$Condition,
+          row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
+          border_gp = gpar(col = "black", lwd = 1)
+        )
+        pdf(NULL)
+        hm_de_clust <- invisible(
+          draw(
+            hm_de_clust,
+            column_title = paste0(lab, "\n", str_to_title(cluster)),
+            row_title = "Log Fold Change Sign"
+          )
+        )
+        dev.off()
+      }
+    }
+
     hm_de_clust_pb <- NULL
-    
-    if(Pseudobulk_mode == F){
-      
-      #get DEGs
+
+    if (Pseudobulk_mode == F) {
+
       m <- clustres[[i]]
-      
-      #sort degs
-      m <- m[order(m$logFC, decreasing = T),]
-      
-      #get cluster name
+      m <- m[order(m$logFC, decreasing = TRUE), ]
       cluster <- names(clustres)[i]
-      
-      #get cluster without "cluster_" prefix
-      cluster_noprefix <- gsub('cluster_', '', cluster)
-      
-      #get cluster cells; order by c1 then c2
+      cluster_noprefix <- gsub("cluster_", "", cluster)
+
       md <- sobjint@meta.data
-      mdclust <- md[md$seurat_clusters == cluster_noprefix,]
+      mdclust <- md[md$seurat_clusters == cluster_noprefix, , drop = FALSE]
+      mdclust <- mdclust[mdclust$Condition %in% c(c1, c0), , drop = FALSE]
       mdclust$Condition <- factor(mdclust$Condition, levels = c(c1, c0))
-      mdclust <- mdclust[order(mdclust$Condition), ]
-      
-      clustcells <- rownames(mdclust)
-      
-      #get matrix of DEGs of cells from this cluster
-      mat <- Seurat::GetAssayData(
-        sobjint,
-        assay = int_config$de_wilcox_assay,
-        layer = int_config$de_wilcox_slot
+      mdclust <- mdclust[order(mdclust$Condition), , drop = FALSE]
+
+      genes_hm <- as.character(m$gene_symbol)
+      m_hm <- m[!is.na(genes_hm) & genes_hm %in% rownames(assay_mat), , drop = FALSE]
+      gene_names <- make.unique(as.character(m_hm$gene_symbol))
+
+      subpmd_avg <- sample_metadata[sample_metadata$Condition %in% c(c1, c0), , drop = FALSE]
+      code_comps_order <- c(
+        subpmd_avg$Code[subpmd_avg$Condition == c1],
+        subpmd_avg$Code[subpmd_avg$Condition == c0]
       )
-      mat <- mat[match(m$gene_symbol, rownames(mat)),clustcells,drop=F]
-      
-      #order md properly
-      #get just this comp samples
-      subpmd <- sample_metadata[sample_metadata$Condition %in% c(c1, c0),]
-      
-      #order columns of heatmap by c1 vs c2
-      code_comps_order <- subpmd[subpmd$Condition == c1,"Code"]
-      code_comps_order <- c(code_comps_order, subpmd[subpmd$Condition == c0, "Code"])
-      
-      #make sure sample is even present in cluster
       code_comps_order <- code_comps_order[code_comps_order %in% mdclust$Code]
-      
-      #also prepare factor for ordering of heatmap
-      condition_vector_ordering <- factor(subpmd[match(code_comps_order, subpmd$Code), "Condition"], levels = c(c1, c0))
-      
-      
-      avg_l <- lapply(code_comps_order, function(code){
-        codecells <- rownames(mdclust[mdclust$Code == code,])
-        avgmat <- Matrix::rowMeans(mat[,codecells, drop=F])
-        
-        avgmat <- matrix(avgmat)
-        rownames(avgmat) <- rownames(mat); colnames(avgmat) <- code
-        return(avgmat)
-      })
-      avgmat <- as.matrix(dplyr::bind_cols(avg_l))
-      rownames(avgmat) <- make.unique(as.character(m$gene_symbol))
-      colnames(avgmat) <- code_comps_order
-      
-      avgmat <- as.matrix(avgmat)
-      avgmat <- t(scale(t(avgmat)))
-      
-      #restrict range
-      avgmat[avgmat > 5 ] <- 5
-      avgmat[avgmat < -5] <- -5
-      
-      hm_de_clust_pb <- Heatmap(avgmat, 
-                                show_column_names = T, 
-                                cluster_column_slices = F, cluster_columns = F,
-                                cluster_row_slices = F, cluster_rows = F,
-                                show_row_names = ifelse(nrow(mat)<=50, yes = T, no = F), 
-                                name = paste0('Scaled\nMean\n', int_config$de_wilcox_assay, '\nValues'),
-                                column_split = condition_vector_ordering, 
-                                row_split = factor(sign(m$logFC), levels = c(1,-1)),
-                                border_gp = gpar(col = "black", lwd = 1)
-      )
-      
-      
-      pdf(NULL)
-      hm_de_clust_pb <- invisible(
-        draw(hm_de_clust_pb, 
-             column_title = paste0(lab, '\n', str_to_title(cluster) ),
-             row_title = 'Log Fold Change Sign')
-      )
-      dev.off()
-      
-      
-      
-      
+
+      if (nrow(m_hm) && length(code_comps_order)) {
+        avg_l <- lapply(code_comps_order, function(code) {
+          codecells <- rownames(mdclust[mdclust$Code == code, , drop = FALSE])
+          codecells <- codecells[codecells %in% colnames(assay_mat)]
+          if (!length(codecells)) return(NULL)
+          avg <- Matrix::rowMeans(
+            assay_mat[as.character(m_hm$gene_symbol), codecells, drop = FALSE]
+          )
+          avgmat <- matrix(avg, ncol = 1)
+          rownames(avgmat) <- gene_names
+          colnames(avgmat) <- code
+          avgmat
+        })
+        avg_l <- avg_l[!vapply(avg_l, is.null, logical(1))]
+        if (length(avg_l)) {
+          avgmat <- do.call(cbind, avg_l)
+          avgmat <- scDAPP:::.prepare_deg_heatmap_matrix(avgmat)
+          if (!is.null(avgmat)) {
+            condition_vector_ordering <- factor(
+              subpmd_avg$Condition[match(colnames(avgmat), subpmd_avg$Code)],
+              levels = c(c1, c0)
+            )
+            heat_name <- if (ncol(avgmat) >= 2L) {
+              paste0("Scaled\nMean\n", int_config$de_wilcox_assay, "\nValues")
+            } else {
+              paste0("Mean\n", int_config$de_wilcox_assay, "\nValues")
+            }
+            hm_de_clust_pb <- Heatmap(
+              avgmat,
+              show_column_names = TRUE,
+              cluster_column_slices = FALSE, cluster_columns = FALSE,
+              cluster_row_slices = FALSE, cluster_rows = FALSE,
+              show_row_names = nrow(avgmat) <= 50,
+              name = heat_name,
+              column_split = condition_vector_ordering,
+              row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
+              border_gp = gpar(col = "black", lwd = 1)
+            )
+            pdf(NULL)
+            hm_de_clust_pb <- invisible(
+              draw(
+                hm_de_clust_pb,
+                column_title = paste0(lab, "\n", str_to_title(cluster)),
+                row_title = "Log Fold Change Sign"
+              )
+            )
+            dev.off()
+          }
+        }
+      }
     }
     
     
@@ -5981,10 +5978,12 @@ DEplots_comps <- lapply(compslen, function(compidx){
   
   # print(deplotlist$hm_DE)
   # print(deplotlist$hm_DE_AVG)
-  print(deplotlist$deg_count_barplot)
+    print(deplotlist$deg_count_barplot)
   for (i in seq_along(deplotlist$cluster_de_heatmap_l)) {
     cl <- deplotlist$cluster_de_heatmap_l[[i]]
-    invisible(print(cl$hm_de_clust))
+    if (!is.null(cl$hm_de_clust)) {
+      invisible(print(cl$hm_de_clust))
+    }
     if (!is.null(cl$hm_de_clust_pb)) {
       invisible(print(cl$hm_de_clust_pb))
     }
@@ -6345,7 +6344,7 @@ To ensure the differential expression results are robust, it is helpful to inspe
   cluster_de_dotplot_l <- deplotlist$cluster_de_dotplot_l
   
   
-  for(i in 1:length(cluster_de_heatmap_l) ){
+  for (i in seq_along(cluster_de_heatmap_l)) {
     clust = names(cluster_de_heatmap_l)[i]
     clust = str_to_title(clust)
     
@@ -6361,29 +6360,25 @@ To ensure the differential expression results are robust, it is helpful to inspe
     cat(sprintf(plotlab, clust))
     
     
-    plotlab <- paste0(
-      '
+    if (!is.null(clustplots[[1]])) {
+      plotlab <- paste0(
+        '
 ##### Differentially Expressed Gene Heatmap for all cells in this cluster
 
 Here, we plot all significant DEGs for all cells in this cluster. Positive log fold change means higher expression in ',
-      c1,
-      ' (c1, the test condition).
+        c1,
+        ' (c1, the test condition).
 
 
 '
-    )
-    
-    cat(plotlab)
-    
-    
-    
-    print(clustplots[[1]])
-    
-    
-    cat('\n\n\n')
-    
-    
-    if (!isTRUE(Pseudobulk_mode)) {
+      )
+      cat(plotlab)
+      print(clustplots[[1]])
+      cat('\n\n\n')
+    }
+
+
+    if (!isTRUE(Pseudobulk_mode) && !is.null(clustplots[[2]])) {
       plotlab <- paste0(
         '
 ##### Differentially Expressed Gene Heatmap plotted after averaging ',

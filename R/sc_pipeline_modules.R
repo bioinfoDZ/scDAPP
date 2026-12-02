@@ -1038,12 +1038,19 @@
   out[, c(meta_cols, other_cols), drop = FALSE]
 }
 
+# A failed comparison (NA FDR, logFC, or pct) is not a significant DEG.
+# Subsetting with NA would keep a blank row.
+.logical_na_false <- function(x) {
+  x[is.na(x)] <- FALSE
+  x
+}
+
 # Significant DEGs using the same rules as the numDEGs summary (FDR, |logFC|, pct).
 .significant_de_index <- function(df, padj_thres, lfc_thres, min_pct) {
   if (!nrow(df)) return(logical(0))
-  base <- df$FDR < padj_thres & abs(df$logFC) > lfc_thres
-  up <- df$logFC > 0 & df$pct.1 > min_pct
-  down <- df$logFC < 0 & df$pct.2 > min_pct
+  base <- .logical_na_false(df$FDR < padj_thres & abs(df$logFC) > lfc_thres)
+  up <- .logical_na_false(df$logFC > 0 & df$pct.1 > min_pct)
+  down <- .logical_na_false(df$logFC < 0 & df$pct.2 > min_pct)
   base & (up | down)
 }
 
@@ -1127,6 +1134,44 @@ count_crosscondition_degs <- function(de_by_cluster,
     out[cl, c1] <- sum(sig$logFC > 0, na.rm = TRUE)
   }
   out
+}
+
+# Clusters with at least one significant DEG. A single remaining row stays a
+# matrix (drop = FALSE); a comparison with none stays a zero-row matrix.
+.clusters_with_significant_degs <- function(numdegs) {
+  numdegs <- as.matrix(numdegs)
+  if (!nrow(numdegs) || ncol(numdegs) < 2L) {
+    return(numdegs[integer(0), , drop = FALSE])
+  }
+  keep <- (numdegs[, 1] > 0) | (numdegs[, 2] > 0)
+  keep[is.na(keep)] <- FALSE
+  numdegs[keep, , drop = FALSE]
+}
+
+# Genes x cells (or samples) for a cross-condition DEG heatmap.
+# NULL when there is nothing to draw. Two or more columns are z-scored;
+# non-finite scores become 0 and are clipped to [-5, 5]. One column is left
+# unscaled, because scale() of a single observation is NaN.
+.prepare_deg_heatmap_matrix <- function(mat) {
+  if (is.null(mat)) return(NULL)
+  mat <- as.matrix(mat)
+  storage.mode(mat) <- "double"
+  if (!nrow(mat) || !ncol(mat)) return(NULL)
+  if (ncol(mat) >= 2L) {
+    rn <- rownames(mat)
+    cn <- colnames(mat)
+    scaled <- t(scale(t(mat)))
+    mat <- matrix(
+      as.numeric(scaled),
+      nrow = nrow(mat),
+      ncol = ncol(mat),
+      dimnames = list(rn, cn)
+    )
+    mat[!is.finite(mat)] <- 0
+    mat[mat > 5] <- 5
+    mat[mat < -5] <- -5
+  }
+  mat
 }
 
 #' Diverging barplot of significant DEG counts per cluster
@@ -2858,20 +2903,70 @@ de_across_conditions_module <- function(sobjint,
 }
 
 # Descriptive c1 vs c0 mean proportions from the displayed sample-by-cluster table.
+# NULL when either group has no columns, so one comparison can be skipped.
 .composition_sample_prop_means <- function(comp_proptab, sample_metadata, c1, c0) {
   codes <- colnames(comp_proptab)
   cond <- as.character(sample_metadata$Condition[match(codes, sample_metadata$Code)])
   c1_idx <- which(cond == as.character(c1))
   c0_idx <- which(cond == as.character(c0))
-  if (!length(c1_idx) || !length(c0_idx)) {
-    stop(
-      "Could not match c1/c0 sample columns for composition heatmap annotation.",
-      call. = FALSE
-    )
-  }
+  if (!length(c1_idx) || !length(c0_idx)) return(NULL)
   cbind(
     rowMeans(comp_proptab[, c1_idx, drop = FALSE], na.rm = TRUE),
     rowMeans(comp_proptab[, c0_idx, drop = FALSE], na.rm = TRUE)
+  )
+}
+
+# Two-column non-negative matrix for ComplexHeatmap::anno_barplot().
+# A zero-sum row (cluster absent from both groups) stays 0,0. Dividing it by
+# its sum is NaN, which anno_barplot rejects.
+.composition_bar_annotation_matrix <- function(propmat_annot, fill = TRUE) {
+  x <- as.matrix(propmat_annot)
+  if (ncol(x) < 2L) {
+    stop("Composition bar annotation needs two columns.", call. = FALSE)
+  }
+  x <- x[, seq_len(2L), drop = FALSE]
+  storage.mode(x) <- "double"
+  x[!is.finite(x)] <- 0
+  x <- abs(x)
+  if (isTRUE(fill) && nrow(x)) {
+    denom <- rowSums(x)
+    ok <- is.finite(denom) & denom > 0
+    x[ok, 1] <- x[ok, 1] / denom[ok]
+    x[ok, 2] <- x[ok, 2] / denom[ok]
+  }
+  x
+}
+
+# Proportion heatmap with a c1/c0 bar annotation. NULL when there is no row to draw.
+.composition_proportion_heatmap <- function(comp_proptab, propmat_annot, column_split, col_fun) {
+  if (is.null(comp_proptab) || !nrow(comp_proptab) || !ncol(comp_proptab)) return(NULL)
+  if (is.null(propmat_annot) || nrow(propmat_annot) != nrow(comp_proptab)) return(NULL)
+  row_ha <- ComplexHeatmap::rowAnnotation(
+    Proportions = ComplexHeatmap::anno_barplot(
+      propmat_annot,
+      gp = grid::gpar(
+        fill = c("firebrick", "steelblue"),
+        col = c("firebrick", "steelblue")
+      )
+    )
+  )
+  ComplexHeatmap::Heatmap(
+    comp_proptab,
+    name = "Proportion",
+    col = col_fun,
+    rect_gp = grid::gpar(col = "black", lwd = 0.1),
+    border_gp = grid::gpar(col = "black", lwd = 1),
+    column_split = column_split,
+    cluster_rows = FALSE,
+    cluster_columns = FALSE,
+    right_annotation = row_ha,
+    cell_fun = function(j, i, x, y, width, height, fill) {
+      grid::grid.text(
+        sprintf("%.2f", comp_proptab[i, j]),
+        x, y,
+        gp = grid::gpar(fontsize = 10)
+      )
+    }
   )
 }
 
@@ -5254,22 +5349,38 @@ compositional_analysis_module <- function(sobjint,
 
 
   #prop table, divide num cells by total cells for each samp
-  # ensure no div by zero
-  cellstab2 <- cellstab[,!Matrix::colSums(cellstab) == 0]
-  sample_metadata <- sample_metadata[sample_metadata$Code %in% colnames(cellstab2),]
-  proptab <- t(t(cellstab2)/Matrix::colSums(cellstab2))
+  # ensure no div by zero; keep a one-sample result as a matrix
+  if (ncol(cellstab)) {
+    keep_samp <- Matrix::colSums(cellstab) > 0 & colnames(cellstab) %in% sample_metadata$Code
+    keep_samp[is.na(keep_samp)] <- FALSE
+    cellstab2 <- cellstab[, keep_samp, drop = FALSE]
+    sample_metadata <- sample_metadata[match(colnames(cellstab2), sample_metadata$Code), , drop = FALSE]
+  } else {
+    cellstab2 <- cellstab
+    sample_metadata <- sample_metadata[0, , drop = FALSE]
+  }
+  if (ncol(cellstab2)) {
+    proptab <- t(t(cellstab2) / Matrix::colSums(cellstab2))
+  } else {
+    proptab <- cellstab2
+  }
 
-  #make a heatmap of the prop table
-  col_fun = circlize::colorRamp2(c(0, max(proptab)), c( "white", "red"))
+  # A flat or empty table has no two distinct breaks for a red ramp.
+  prop_max <- suppressWarnings(max(proptab, na.rm = TRUE))
+  if (!is.finite(prop_max) || prop_max <= 0) prop_max <- 1
+  col_fun <- circlize::colorRamp2(c(0, prop_max), c("white", "red"))
 
-  hmprop <- ComplexHeatmap::Heatmap(proptab, name = "Proportion", col = col_fun,
-                                    rect_gp = gpar(col = "black", lwd = 0.1),
-                                    border_gp = gpar(col = "black", lwd = 1),
-                                    column_split = sample_metadata$Condition,
-                                    cluster_rows = T, cluster_columns = F,
-                                    cell_fun = function(j, i, x, y, width, height, fill) {
-                                      grid.text(sprintf("%.2f", proptab[i, j]), x, y, gp = gpar(fontsize = 10))
-                                    })
+  hmprop <- NULL
+  if (nrow(proptab) > 0 && ncol(proptab) > 0) {
+    hmprop <- ComplexHeatmap::Heatmap(proptab, name = "Proportion", col = col_fun,
+                                      rect_gp = gpar(col = "black", lwd = 0.1),
+                                      border_gp = gpar(col = "black", lwd = 1),
+                                      column_split = sample_metadata$Condition,
+                                      cluster_rows = T, cluster_columns = F,
+                                      cell_fun = function(j, i, x, y, width, height, fill) {
+                                        grid.text(sprintf("%.2f", proptab[i, j]), x, y, gp = gpar(fontsize = 10))
+                                      })
+  }
 
 
 
@@ -5281,9 +5392,11 @@ compositional_analysis_module <- function(sobjint,
   write.csv(proptab, cellpropfile, quote = F)
 
   hmprop_file <- paste0(outdir_comp, '/HeatmapProportions.pdf')
-  pdf(hmprop_file, height = 7, width = 7)
-  print(hmprop)
-  dev.off()
+  if (!is.null(hmprop)) {
+    pdf(hmprop_file, height = 7, width = 7)
+    print(hmprop)
+    dev.off()
+  }
 
 
   # proplong <- reshape2::melt(proptab)
@@ -5326,7 +5439,19 @@ compositional_analysis_module <- function(sobjint,
 
     message(lab)
 
-    subpmd <- sample_metadata[sample_metadata$Condition %in% c(c0, c1),]
+    subpmd <- sample_metadata[sample_metadata$Condition %in% c(c0, c1), , drop = FALSE]
+    n_c1 <- sum(as.character(subpmd$Condition) == as.character(c1))
+    n_c0 <- sum(as.character(subpmd$Condition) == as.character(c0))
+    if (!n_c1 || !n_c0) {
+      warning(
+        "Skipping composition for comparison '", lab,
+        "': no samples left in ",
+        if (!n_c1 && !n_c0) "c1 or c0" else if (!n_c1) paste0("c1 (", c1, ")") else paste0("c0 (", c0, ")"),
+        ".",
+        call. = FALSE
+      )
+      return(NULL)
+    }
 
     code_comps_order <- subpmd[subpmd$Condition == c1, "Code"]
     code_comps_order <- c(code_comps_order, subpmd[subpmd$Condition == c0, "Code"])
@@ -5431,72 +5556,45 @@ compositional_analysis_module <- function(sobjint,
       }
 
       #subset table of proportions
-      comp_proptab <- proptab[,subpmd$Code]
+      comp_proptab <- proptab[, subpmd$Code, drop = FALSE]
+      comp_proptab <- comp_proptab[, code_comps_order, drop = FALSE]
 
+      # Heatmap rows are clusters that match the proportion table. Statistics
+      # keep every propeller cluster, including ones absent from this table.
+      cluster_ids <- as.character(pres$BaselineProp.clusters)
+      hit <- match(cluster_ids, rownames(comp_proptab))
+      keep <- !is.na(hit)
+      pres$BaselineProp.clusters <- cluster_ids
+      sig <- !is.na(pres$P.Value) & pres$P.Value < 0.05
+      pres$BaselineProp.clusters[sig] <- paste0("* ", pres$BaselineProp.clusters[sig], " *")
 
-      #make sure columns are in right order
-      comp_proptab <- comp_proptab[,code_comps_order]
-
-      #match table of proporitons order with result
-      comp_proptab <- comp_proptab[match(pres$BaselineProp.clusters, rownames(comp_proptab)),]
-
-      #order by pval * sign of diff...
-      # pres <- pres[ order( -log10(pres$P.Value) * log(pres$PropRatio) , decreasing = T) ,]
-      # comp_proptab <- comp_proptab[match(pres$BaselineProp.clusters, rownames(comp_proptab)),]
-
-
-      #add signficance marks
-      pres$BaselineProp.clusters <- as.character(pres$BaselineProp.clusters)
-      pres[pres$P.Value<0.05, "BaselineProp.clusters"] <- paste0(
-        '* ',
-        pres[pres$P.Value<0.05, "BaselineProp.clusters"],
-        ' *'
-      )
-
-      rownames(comp_proptab) <- pres$BaselineProp.clusters
-
-
-      # row annotation: pvalue (eprecated)
-      #deal with underflow
-      # neglog <- -log10(pres$P.Value)
-      # if(any(neglog == Inf)){neglog[neglog==Inf] <- 210}
-      # row_ha = rowAnnotation( "-log10P" = anno_barplot( neglog ) )
-
-      #negative p value * propratio
-      # directional_pval <- -log10(pres$P.Value) * sign(log(pres$PropRatio))
-      # row_ha = rowAnnotation( "-log10P * PropRatio" = anno_barplot( directional_pval ) )
-
-      #row annotation: PropRatio
-      # row_ha = rowAnnotation( "LogPropRatio" = anno_lines( log(pres$PropRatio), smooth = T,
-      #                                                      axis_param = list(direction = "reverse"))
-      #                          )
-
-      #row annotation: barplots of observed mean proportions (c1, c0)
-      propmat_annot <- .composition_sample_prop_means(comp_proptab, subpmd, c1, c0)
-      if(fill_barplots==T){
-        propmat_annot[sign(propmat_annot)==-1] <- propmat_annot[sign(propmat_annot)==-1] * -1
-        propmat_annot_sum <- rowSums(propmat_annot)
-        propmat_annot[,1] <- propmat_annot[,1] / propmat_annot_sum
-        propmat_annot[,2] <- propmat_annot[,2] / propmat_annot_sum
+      hmprop_comp <- NULL
+      if (any(keep)) {
+        comp_hm <- comp_proptab[hit[keep], , drop = FALSE]
+        rownames(comp_hm) <- pres$BaselineProp.clusters[keep]
+        propmat_annot <- .composition_sample_prop_means(comp_hm, subpmd, c1, c0)
+        if (is.null(propmat_annot)) {
+          warning(
+            "Skipping composition heatmap for comparison '", lab,
+            "': could not match c1/c0 sample columns.",
+            call. = FALSE
+          )
+        } else {
+          propmat_annot <- .composition_bar_annotation_matrix(
+            propmat_annot,
+            fill = fill_barplots
+          )
+          hmprop_comp <- .composition_proportion_heatmap(
+            comp_hm, propmat_annot, condition_vector_ordering, col_fun
+          )
+        }
+      } else {
+        warning(
+          "Skipping composition heatmap for comparison '", lab,
+          "': no clusters matched the proportion table.",
+          call. = FALSE
+        )
       }
-      propmat_annot <- as.matrix(propmat_annot[,1:2])
-      row_ha = rowAnnotation( "Proportions" = anno_barplot( propmat_annot,
-                                                            # axis_param = list(direction = "reverse"),
-                                                            gp = gpar(fill = c('firebrick', 'steelblue'), col = c('firebrick', 'steelblue') ))
-      )
-
-
-      hmprop_comp <- Heatmap(comp_proptab, name = "Proportion", col = col_fun,
-                             rect_gp = gpar(col = "black", lwd = 0.1),
-                             border_gp = gpar(col = "black", lwd = 1),
-                             column_split = condition_vector_ordering,
-                             cluster_rows = F, cluster_columns = F,
-                             right_annotation = row_ha,
-                             # width = ncol(comp_proptab)*unit(20, "mm"),
-                             cell_fun = function(j, i, x, y, width, height, fill) {
-                               grid.text(sprintf("%.2f", comp_proptab[i, j]), x, y, gp = gpar(fontsize = 10))
-                             })
-
 
       compres <- pres
 
@@ -5511,17 +5609,44 @@ compositional_analysis_module <- function(sobjint,
       cells_condtab <- table(md[, grouping_variable], md$Condition)
 
       tots <- table(md$Condition)
-      c1tot <- tots[c1]
-      c0tot <- tots[c0]
+      c1tot <- unname(tots[as.character(c1)])
+      c0tot <- unname(tots[as.character(c0)])
+      if (length(c1tot) != 1L || length(c0tot) != 1L ||
+          is.na(c1tot) || is.na(c0tot) || c1tot == 0 || c0tot == 0) {
+        warning(
+          "Skipping composition for comparison '", lab,
+          "': one condition has no cells.",
+          call. = FALSE
+        )
+        return(NULL)
+      }
+      if (!all(c(as.character(c1), as.character(c0)) %in% colnames(cells_condtab))) {
+        warning(
+          "Skipping composition for comparison '", lab,
+          "': condition columns are missing from the cell counts.",
+          call. = FALSE
+        )
+        return(NULL)
+      }
 
-      cells_condtab <- cells_condtab[, c(c1, c0), drop = FALSE]
+      cells_condtab <- cells_condtab[, c(as.character(c1), as.character(c0)), drop = FALSE]
 
-      #remove all zero clusters
-      cells_condtab = cells_condtab[Matrix::rowSums(cells_condtab)>0,]
+      #remove all zero clusters; one remaining cluster must stay a matrix
+      keep_cl <- Matrix::rowSums(cells_condtab) > 0
+      keep_cl[is.na(keep_cl)] <- FALSE
+      cells_condtab <- cells_condtab[keep_cl, , drop = FALSE]
+      if (!nrow(cells_condtab)) {
+        warning(
+          "Skipping composition for comparison '", lab,
+          "': no cluster has cells in c0 or c1.",
+          call. = FALSE
+        )
+        return(NULL)
+      }
 
 
       #in each cluster, calculate proportion of c1 and c2 from overall c1 and c2, then compare with prop.test
-      clust_proptest_res <- lapply(1:nrow(cells_condtab), function(i){
+      clust_proptest_res <- lapply(seq_len(nrow(cells_condtab)), function(i){
 
         clust <- rownames(cells_condtab)[i]
 
@@ -5568,58 +5693,34 @@ compositional_analysis_module <- function(sobjint,
       # clust_proptest_resdf <- clust_proptest_resdf[order(clust_proptest_resdf$asin_ratio, decreasing = T),]
 
       #subset table of proportions
-      comp_proptab <- proptab[,subpmd$Code]
+      comp_proptab <- proptab[, subpmd$Code, drop = FALSE]
+      comp_proptab <- comp_proptab[, code_comps_order, drop = FALSE]
 
-      #make sure columns are in right order
-      comp_proptab <- comp_proptab[,code_comps_order]
+      cluster_ids <- as.character(clust_proptest_resdf$cluster)
+      hit <- match(cluster_ids, rownames(comp_proptab))
+      keep <- !is.na(hit)
+      sig <- !is.na(clust_proptest_resdf$p) & clust_proptest_resdf$p < 0.05
+      clust_proptest_resdf$cluster <- cluster_ids
+      clust_proptest_resdf$cluster[sig] <- paste0("* ", clust_proptest_resdf$cluster[sig], " *")
 
-      #match table of proporitons order with result
-      comp_proptab <- comp_proptab[match(clust_proptest_resdf$cluster, rownames(comp_proptab)),]
-
-      #put asterisk if significant
-      clust_proptest_resdf[clust_proptest_resdf$p < 0.05, "cluster"] <- paste0( '* ', clust_proptest_resdf[clust_proptest_resdf$p < 0.05, "cluster"], ' *')
-
-      rownames(comp_proptab) <- clust_proptest_resdf$cluster
-
-
-      #annotate with pvalue, deprecated
-      # #deal with underflow
-      # neglog <- -log10(clust_proptest_resdf$p)
-      # if(any(neglog == Inf)){neglog[neglog==Inf] <- 210}
-      # row_ha = rowAnnotation( "-log10P" = anno_barplot( neglog ) )
-
-      #annotate with pval * sign of difference
-      # neglog <- -log10(clust_proptest_resdf$p)
-      # if(any(neglog == Inf)){neglog[neglog==Inf] <- 210}
-      # directional_pval <- neglog * sign(clust_proptest_resdf$difference)
-      # row_ha = rowAnnotation( "-log10P * PropRatio" = anno_barplot( directional_pval ) )
-
-      #row annotation: barplots of proportions
-      propmat_annot <- clust_proptest_resdf[,2:3]
-      if(fill_barplots==T){
-        propmat_annot$sum <- rowSums(propmat_annot)
-        propmat_annot[,1] <- propmat_annot[,1] / propmat_annot[,3]
-        propmat_annot[,2] <- propmat_annot[,2] / propmat_annot[,3]
+      hmprop_comp <- NULL
+      if (any(keep)) {
+        comp_hm <- comp_proptab[hit[keep], , drop = FALSE]
+        rownames(comp_hm) <- clust_proptest_resdf$cluster[keep]
+        propmat_annot <- .composition_bar_annotation_matrix(
+          clust_proptest_resdf[keep, c("c1prop", "c0prop"), drop = FALSE],
+          fill = fill_barplots
+        )
+        hmprop_comp <- .composition_proportion_heatmap(
+          comp_hm, propmat_annot, condition_vector_ordering, col_fun
+        )
+      } else {
+        warning(
+          "Skipping composition heatmap for comparison '", lab,
+          "': no clusters matched the proportion table.",
+          call. = FALSE
+        )
       }
-      propmat_annot <- as.matrix(propmat_annot[,1:2])
-      row_ha = rowAnnotation( "Proportions" = anno_barplot( propmat_annot,
-                                                            # axis_param = list(direction = "reverse"),
-                                                            gp = gpar(fill = c('firebrick', 'steelblue'), col = c('firebrick', 'steelblue') ))
-      )
-
-
-      hmprop_comp <- Heatmap(comp_proptab, name = "Proportion", col = col_fun,
-                             rect_gp = gpar(col = "black", lwd = 0.1),
-                             border_gp = gpar(col = "black", lwd = 1),
-                             column_split = condition_vector_ordering,
-                             cluster_rows = F, cluster_columns = F,
-                             right_annotation = row_ha,
-                             # width = ncol(comp_proptab)*unit(20, "mm"),
-                             cell_fun = function(j, i, x, y, width, height, fill) {
-                               grid.text(sprintf("%.2f", comp_proptab[i, j]), x, y, gp = gpar(fontsize = 10))
-                             })
-
-
 
       compres <- clust_proptest_resdf
 
@@ -5646,10 +5747,12 @@ compositional_analysis_module <- function(sobjint,
     compresfile <- paste0(outdir_comp_thiscomparison, '/CompositionAnalysis.csv')
     write.csv(compres, file = compresfile, quote = F)
 
-    hmprop_comp_file <- paste0(outdir_comp_thiscomparison, '/HeatmapProportions.pdf')
-    pdf(hmprop_comp_file, height = 7, width = 7)
-    print(hmprop_comp)
-    dev.off()
+    if (!is.null(hmprop_comp)) {
+      hmprop_comp_file <- paste0(outdir_comp_thiscomparison, '/HeatmapProportions.pdf')
+      pdf(hmprop_comp_file, height = 7, width = 7)
+      print(hmprop_comp)
+      dev.off()
+    }
 
     return(list(compres = compres,
                 hmprop_comp = hmprop_comp))
