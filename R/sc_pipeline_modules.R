@@ -2979,7 +2979,9 @@ de_across_conditions_module <- function(sobjint,
 }
 
 .propeller_format_pres <- function(pres, c1, c0) {
-  pres$PropRatio[sign(pres$PropRatio) == -1] <- pres$PropRatio[sign(pres$PropRatio) == -1] * -1
+  # abs() is the old sign flip for finite ratios. A logical subscript cannot
+  # assign through NA, which is what a 0/0 cluster produces. NA and Inf stay.
+  pres$PropRatio <- abs(suppressWarnings(as.numeric(pres$PropRatio)))
   pres <- pres[order(pres$PropRatio, decreasing = TRUE), , drop = FALSE]
   row_cn <- if ("BaselineProp.clusters" %in% colnames(pres)) {
     "BaselineProp.clusters"
