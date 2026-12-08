@@ -3258,6 +3258,7 @@ de_results_by_cluster <- function(de_results, label) {
 .pathway_results_empty <- function() {
   data.frame(
     label = character(), c0 = character(), c1 = character(),
+    formula = character(), contrast = character(),
     cluster = character(), pathway_category = character(),
     pathway = character(), pval = numeric(), padj = numeric(), log2err = numeric(),
     ES = numeric(), NES = numeric(), size = numeric(), leadingEdge = character(),
@@ -3849,20 +3850,73 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
   unique(x)
 }
 
+# Top 10 positive and top 10 negative NES rows, in the order the per-cluster
+# dot plot and the summary dot plot both use. pathway_id is the MSigDB name.
+.pathway_cluster_plot_frame <- function(gseares) {
+  if (is.null(gseares) || !is.data.frame(gseares) || !nrow(gseares)) return(NULL)
+  if (!all(c("pathway", "NES", "padj") %in% colnames(gseares))) return(NULL)
+  gseares <- as.data.frame(gseares, stringsAsFactors = FALSE)
+  gseares <- gseares[order(gseares$NES, decreasing = TRUE), , drop = FALSE]
+  drop_cols <- intersect("leadingEdge", colnames(gseares))
+  if (length(drop_cols)) {
+    gseares <- gseares[, setdiff(colnames(gseares), drop_cols), drop = FALSE]
+  }
+  pos <- utils::head(gseares[gseares$NES > 0, , drop = FALSE], 10)
+  neg <- utils::tail(gseares[gseares$NES < 0, , drop = FALSE], 10)
+  gseares_plot <- rbind(pos, neg)
+  if (!nrow(gseares_plot)) return(NULL)
+  gseares_plot$pathway_id <- as.character(gseares_plot$pathway)
+  gseares_plot$pathway <- gsub("_", " ", gseares_plot$pathway, fixed = TRUE)
+  gseares_plot$pathway <- stringr::str_wrap(gseares_plot$pathway, width = 35)
+  gseares_plot$weight <- -log(gseares_plot$padj) * sign(gseares_plot$NES)
+  gseares_plot[order(gseares_plot$weight, decreasing = TRUE), , drop = FALSE]
+}
+
+.pathway_cluster_dotplot <- function(gseares_plot, cp.font.size = 5) {
+  if (is.null(gseares_plot) || !nrow(gseares_plot)) return(NULL)
+  gseares_plot$pathway <- factor(
+    gseares_plot$pathway,
+    levels = rev(as.character(gseares_plot$pathway))
+  )
+  if (nrow(gseares_plot) == 1L) {
+    dp_single_col <- sign(gseares_plot$NES)
+    dp_single_col <- ifelse(dp_single_col == 1, "red", "steelblue")
+    ggplot2::ggplot(
+      gseares_plot,
+      ggplot2::aes(-log10(padj), pathway, col = NES, size = size)
+    ) +
+      ggplot2::geom_point() +
+      ggplot2::theme_linedraw() +
+      ggplot2::theme(axis.text = ggplot2::element_text(size = cp.font.size)) +
+      ggplot2::scale_color_gradientn(colors = dp_single_col) +
+      ggplot2::scale_size(range = c(2, 6))
+  } else {
+    ggplot2::ggplot(
+      gseares_plot,
+      ggplot2::aes(-log10(padj), pathway, col = NES, size = size)
+    ) +
+      ggplot2::geom_point() +
+      ggplot2::theme_linedraw() +
+      ggplot2::theme(axis.text = ggplot2::element_text(size = cp.font.size)) +
+      ggplot2::scale_color_gradient2(
+        low = "steelblue", high = "red", mid = "white", midpoint = 0,
+        name = "Normalized\nEnrichment\nScore"
+      ) +
+      ggplot2::scale_size(range = c(2, 6))
+  }
+}
+
 .pathway_category_plot_table <- function(cluster_list) {
   if (is.null(cluster_list) || !length(cluster_list)) return(NULL)
   pieces <- lapply(names(cluster_list), function(cl) {
     entry <- cluster_list[[cl]]
-    if (is.null(entry) || is.null(entry$dp) || is.null(entry$dp$data)) return(NULL)
-    df <- as.data.frame(entry$dp$data, stringsAsFactors = FALSE)
-    if (!nrow(df)) return(NULL)
+    if (is.null(entry)) return(NULL)
+    gseares <- if (is.data.frame(entry)) entry else entry$gseares
+    df <- .pathway_cluster_plot_frame(gseares)
+    if (is.null(df) || !nrow(df)) return(NULL)
     df$cluster <- cl
     df$pathway <- as.character(df$pathway)
-    if (!"pathway_id" %in% colnames(df)) {
-      df$pathway_id <- .pathway_display_to_id(df$pathway)
-    } else {
-      df$pathway_id <- as.character(df$pathway_id)
-    }
+    df$pathway_id <- as.character(df$pathway_id)
     df
   })
   pieces <- pieces[!vapply(pieces, is.null, logical(1))]
@@ -4145,6 +4199,173 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
   list(heatmap = ht, table = table)
 }
 
+.pathway_label_design <- function(de_results, label, pathway_results = NULL) {
+  formula_i <- "~ Condition"
+  contrast_i <- "(not set)"
+  take <- function(df, col) {
+    if (!is.data.frame(df) || !nrow(df)) return(NA_character_)
+    if (!col %in% colnames(df) || !"label" %in% colnames(df)) return(NA_character_)
+    vals <- unique(as.character(df[[col]][df$label == label]))
+    vals <- vals[!is.na(vals) & nzchar(vals)]
+    if (!length(vals)) return(NA_character_)
+    vals[[1]]
+  }
+  f <- take(de_results, "formula")
+  if (is.na(f)) f <- take(pathway_results, "formula")
+  if (!is.na(f)) formula_i <- f
+  ct <- take(de_results, "contrast")
+  if (is.na(ct)) ct <- take(pathway_results, "contrast")
+  if (!is.na(ct)) contrast_i <- ct
+  list(formula = formula_i, contrast = contrast_i)
+}
+
+.pathway_comparison_subtitle <- function(label, design) {
+  paste(
+    label,
+    paste0("formula: ", design$formula),
+    paste0("contrast: ", design$contrast),
+    sep = "\n"
+  )
+}
+
+.pathway_write_comparison_pdfs <- function(pathway_analysis_mainlist,
+                                          lab,
+                                          c0,
+                                          c1,
+                                          de_results,
+                                          sample_metadata,
+                                          pwayoutdir,
+                                          legacy,
+                                          cp.font.size) {
+  design <- .pathway_label_design(de_results, lab)
+  subtitle <- .pathway_comparison_subtitle(lab, design)
+  if (is.null(pathway_analysis_mainlist)) pathway_analysis_mainlist <- list()
+
+  summarypdf <- paste0(pwayoutdir, "/SummaryDotPlots.pdf")
+  grDevices::pdf(summarypdf, width = 8, height = 8)
+  for (catname in names(pathway_analysis_mainlist)) {
+    plot_table <- .pathway_category_plot_table(pathway_analysis_mainlist[[catname]])
+    if (isTRUE(legacy)) {
+      plots <- .pathway_summary_legacy_plots(plot_table, catname, c0, c1, cp.font.size)
+      for (one in plots) if (!is.null(one)) print(one)
+    } else {
+      kept <- .pathway_summary_keep(plot_table)
+      one <- .pathway_summary_dotplot(kept, catname, subtitle)
+      if (!is.null(one)) print(one)
+    }
+  }
+  while (!is.null(grDevices::dev.list())) grDevices::dev.off()
+
+  if (!isTRUE(legacy)) {
+    heatpdf <- paste0(pwayoutdir, "/LeadingEdgeMeanHeatmaps.pdf")
+    grDevices::pdf(heatpdf, width = 11, height = 8)
+    for (catname in names(pathway_analysis_mainlist)) {
+      plot_table <- .pathway_category_plot_table(pathway_analysis_mainlist[[catname]])
+      kept <- .pathway_summary_keep(plot_table)
+      if (is.null(kept) || !nrow(kept)) next
+      for (cl in unique(as.character(kept$cluster))) {
+        rows <- kept[as.character(kept$cluster) == cl, , drop = FALSE]
+        entry <- pathway_analysis_mainlist[[catname]][[cl]]
+        gseares <- if (is.data.frame(entry)) entry else entry$gseares
+        de_sub <- de_results[de_results$label == lab & de_results$cluster == cl, , drop = FALSE]
+        one <- .pathway_leading_edge_heatmap(
+          rows = .pathway_score_rows(rows, gseares),
+          de_table = de_sub,
+          sample_metadata = sample_metadata,
+          formula = design$formula,
+          contrast = design$contrast,
+          c0 = c0,
+          c1 = c1,
+          label = lab,
+          cluster = cl,
+          category = catname
+        )
+        if (!is.null(one)) print(one$heatmap)
+      }
+    }
+    while (!is.null(grDevices::dev.list())) grDevices::dev.off()
+  }
+  invisible(NULL)
+}
+
+#' Rebuild GSEA figures for one comparison
+#'
+#' Summary dot plots and leading-edge heatmaps are not stored. This rebuilds
+#' them from \code{pathway_results} for one comparison label. Pass
+#' \code{de_results} and \code{sample_metadata} to rebuild heatmaps. Without
+#' them, only summary dot plots are returned.
+#'
+#' @param pathway_results Flat GSEA table from \code{pathwayanalysis_crosscondition_module()}.
+#' @param label Comparison label.
+#' @param de_results Optional DE table. Required, with \code{sample_metadata}, for leading-edge heatmaps.
+#' @param sample_metadata Optional sample table. Required, with \code{de_results}, for leading-edge heatmaps.
+#' @param legacy If \code{TRUE}, each category is the previous positive and negative summary pair.
+#' @param cp.font.size Axis text size for legacy summary plots.
+#' @return A list with \code{summary} (one ggplot per category, or a named pair when \code{legacy = TRUE})
+#'   and \code{heatmaps} (per category, per cluster: \code{heatmap} and \code{table}).
+#' @export
+pathway_comparison_figures <- function(pathway_results,
+                                       label,
+                                       de_results = NULL,
+                                       sample_metadata = NULL,
+                                       legacy = FALSE,
+                                       cp.font.size = 5) {
+  if (!is.data.frame(pathway_results)) {
+    stop("pathway_results must be a data.frame.", call. = FALSE)
+  }
+  label <- as.character(label)[1]
+  sub <- pathway_results[as.character(pathway_results$label) == label, , drop = FALSE]
+  design <- .pathway_label_design(de_results, label, pathway_results)
+  subtitle <- .pathway_comparison_subtitle(label, design)
+  c0 <- if (nrow(sub) && "c0" %in% colnames(sub)) unique(as.character(sub$c0))[1] else NA_character_
+  c1 <- if (nrow(sub) && "c1" %in% colnames(sub)) unique(as.character(sub$c1))[1] else NA_character_
+  cats <- unique(as.character(sub$pathway_category))
+  summary <- stats::setNames(vector("list", length(cats)), cats)
+  heatmaps <- stats::setNames(vector("list", length(cats)), cats)
+  make_heatmaps <- !isTRUE(legacy) && is.data.frame(de_results) && is.data.frame(sample_metadata)
+
+  for (catname in cats) {
+    cat_rows <- sub[as.character(sub$pathway_category) == catname, , drop = FALSE]
+    clusters <- unique(as.character(cat_rows$cluster))
+    cluster_list <- lapply(clusters, function(cl) {
+      cat_rows[as.character(cat_rows$cluster) == cl, , drop = FALSE]
+    })
+    names(cluster_list) <- clusters
+    plot_table <- .pathway_category_plot_table(cluster_list)
+    if (isTRUE(legacy)) {
+      summary[[catname]] <- .pathway_summary_legacy_plots(
+        plot_table, catname, c0, c1, cp.font.size
+      )
+      heatmaps[[catname]] <- list()
+      next
+    }
+    kept <- .pathway_summary_keep(plot_table)
+    summary[[catname]] <- .pathway_summary_dotplot(kept, catname, subtitle)
+    cluster_heats <- list()
+    if (make_heatmaps && !is.null(kept) && nrow(kept)) {
+      for (cl in unique(as.character(kept$cluster))) {
+        rows <- kept[as.character(kept$cluster) == cl, , drop = FALSE]
+        gseares <- cat_rows[as.character(cat_rows$cluster) == cl, , drop = FALSE]
+        de_sub <- de_results[de_results$label == label & de_results$cluster == cl, , drop = FALSE]
+        cluster_heats[[cl]] <- .pathway_leading_edge_heatmap(
+          rows = .pathway_score_rows(rows, gseares),
+          de_table = de_sub,
+          sample_metadata = sample_metadata,
+          formula = design$formula,
+          contrast = design$contrast,
+          c0 = c0,
+          c1 = c1,
+          label = label,
+          cluster = cl,
+          category = catname
+        )
+      }
+    }
+    heatmaps[[catname]] <- cluster_heats
+  }
+  list(summary = summary, heatmaps = heatmaps)
+}
+
 #' GSEA analysis for cross condition DE analysis
 #'
 #' This function is a modular component of the scRNAseq pipeline. Perform GSEA analysis via the FGSEA package on the results of differential expression (DE) analysis for cross-condition comparison. Multiple conditions are supported. Plots and tables are saved.
@@ -4159,10 +4380,11 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
 #' @param outdir_int string, directory to save pathways to. Will create a sub-directory called "pathwayanalysis_crosscondition" and save inside of there.
 #' @param cp.font.size numeric. size of pathway name test in summary plots. larger than 5 will likely result in name overlap and unreadable plots, currently not easy to solve
 #'
-#' @return A list with `pathway_results` (flat data.frame), `pathwaysummplots_comps`
-#'   (one summary dot plot per category, or `NULL`), `pathway_score_heatmaps`
-#'   (leading-edge mean heatmaps per category per cluster), and
-#'   `pathway_cluster_plots` (nested gseares objects per cluster).
+#' @return A list with `pathway_results`, a flat data.frame of significant
+#'   pathways (one row per pathway, cluster, category, and comparison).
+#'   Summary dot plots and leading-edge heatmaps are written to PDF under
+#'   `outdir_int` and are not kept in memory. Rebuild them with
+#'   `pathway_comparison_figures()`.
 #' @export
 #'
 #' @examples
@@ -4186,9 +4408,14 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
 #' outdir_int = outdir_int
 #' )
 #'
-#' # Access the output files (also saved under outdir_int):
+#' # Access the results table (also saved under outdir_int):
 #' pathway_results <- pways_output_list$pathway_results
-#' pathwaysummplots_comps <- pways_output_list$pathwaysummplots_comps
+#' figs <- pathway_comparison_figures(
+#'   pathway_results,
+#'   label = pathway_results$label[1],
+#'   de_results = de_results,
+#'   sample_metadata = sample_metadata
+#' )
 #'
 #' }
 pathwayanalysis_crosscondition_module <- function(de_results,
@@ -4261,8 +4488,9 @@ pathwayanalysis_crosscondition_module <- function(de_results,
   
   
   compslen <- seq_len(nrow(comps))
-  
-  pathway_analysis_mainlist_comps <- lapply(compslen, function(compidx){
+  pathway_pieces <- list()
+
+  for (compidx in compslen) {
     
     c1 <- comps$c1[compidx]
     c0 <- comps$c0[compidx]
@@ -4306,8 +4534,8 @@ pathwayanalysis_crosscondition_module <- function(de_results,
       
       #pwayres_DE_across_conditions_per_cluster <- lapply(clusters, function(clust){
       pwayres_DE_across_conditions_per_cluster <- foreach(clust = clusters,
-                                                          .packages = c('fgsea', 'ggplot2'),
-                                                          .export = c('de_sub', 'pathway_padj_thres', 'cp.font.size', '.de_results_cluster_table'),
+                                                          .packages = c('fgsea'),
+                                                          .export = c('de_sub', 'pathway_padj_thres', '.de_results_cluster_table'),
                                                           .noexport = c('pathways'),
                                                           .verbose = T) %dopar%
         {
@@ -4408,57 +4636,8 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           
           #skip if no significant results
           if( nrow(gseares)==0){ return() }
-          
-          
-          #prep for plot, leave out leading edge
-          gseares_plot <- gseares[,-8]
-          
-          #if more than 20 ,select just 20
-          gseares_plot <- rbind( head( gseares_plot[gseares_plot$NES>0,,drop=F], 10) ,
-                                 tail( gseares_plot[gseares_plot$NES<0,,drop=F], 10) )
-          
-          gseares_plot$pathway_id <- as.character(gseares_plot$pathway)
-          #make pathway names more readable by using spaces instead of underscores
-          gseares_plot$pathway <- gsub(gseares_plot$pathway, pattern = '_', replacement = ' ')
-          
-          #make pathway names more readable by splitting long ones to multiple lines
-          gseares_plot$pathway <- stringr::str_wrap(gseares_plot$pathway, width = 35)
-          
-          #make sure order is by -log(padj) * NES
-          gseares_plot$weight <- -log(gseares_plot$padj) * sign(gseares_plot$NES)
-          gseares_plot <- gseares_plot[order(gseares_plot$weight, decreasing = T),]
-          gseares_plot$pathway <- factor(gseares_plot$pathway, levels = rev(gseares_plot$pathway)  )
-          
-          
-          #plot it
-          
-          #fix color issue when just 1 obs
-          if(nrow(gseares_plot) == 1){
-            dp_single_col <- sign(gseares_plot$NES)
-            dp_single_col <- ifelse(dp_single_col==1, yes = 'red', no = 'steelblue')
-            
-            
-            dp <- ggplot(gseares_plot, aes(-log10(padj), pathway, col=NES, size = size))+
-              geom_point()+
-              theme_linedraw()+
-              theme(axis.text=element_text(size=cp.font.size) )+
-              scale_color_gradientn(colors = dp_single_col) +
-              scale_size(range=c(2,6))
-            
-          } else{
-            
-            
-            dp <- ggplot(gseares_plot, aes(-log10(padj), pathway, col=NES, size = size))+
-              geom_point()+
-              theme_linedraw()+
-              theme(axis.text=element_text(size=cp.font.size) )+
-              scale_color_gradient2(low = 'steelblue', high = 'red', mid = 'white', midpoint = 0, name = 'Normalized\nEnrichment\nScore')+
-              scale_size(range=c(2,6))
-            
-          }
-          
-          #return the result table and the plot
-          return(list(gseares = gseares, dp = dp))
+
+          return(list(gseares = gseares))
           
           
           
@@ -4556,13 +4735,17 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           write.csv(gseares, subcatout_clustdir_gseares, quote = F, row.names = F)
 
           if (isTRUE(legacy)) {
-            dp <- pwayres_DE_across_conditions_per_cluster$dp
+            dp <- .pathway_cluster_dotplot(
+              .pathway_cluster_plot_frame(pwayres_DE_across_conditions_per_cluster$gseares),
+              cp.font.size
+            )
             if (!is.null(dp)) {
               dot_pdf <- paste0(subcatout_clustdir, "/dotplot_toppathways.pdf")
               grDevices::pdf(dot_pdf)
               print(dp)
               while (!is.null(grDevices::dev.list())) grDevices::dev.off()
             }
+            rm(dp)
           }
           
           nrow(gseares)
@@ -4595,197 +4778,82 @@ pathwayanalysis_crosscondition_module <- function(de_results,
     
     
     
-    return(pathway_analysis_mainlist)
-    
-    
-  }) # close cross condition lapply
-  
-  
-  names(pathway_analysis_mainlist_comps) <- comps$labels
-  
-  
-  
-  
-  #remove big objects
-  rm(pathways)
-  invisible(gc(full = T, reset = F, verbose = F))
-  
-  
-  
-  
-  ### prep summary plots for each category
-  
-  compslen <- 1:nrow(comps)
-  pathwaysummplots_comps <- lapply(compslen, function(compidx){
-    
-    #get pway analysis
-    pathway_analysis_mainlist <- pathway_analysis_mainlist_comps[[compidx]]
-    
-    c1 <- comps$c1[compidx]
-    c0 <- comps$c0[compidx]
-    lab <- comps$label[compidx]
-    
-    
-    formula_i <- if ("formula" %in% colnames(de_results)) {
-      unique(as.character(de_results$formula[de_results$label == lab]))[1]
-    } else {
-      "~ Condition"
-    }
-    contrast_i <- if ("contrast" %in% colnames(de_results)) {
-      unique(as.character(de_results$contrast[de_results$label == lab]))[1]
-    } else {
-      ""
-    }
-    if (is.na(contrast_i) || !nzchar(contrast_i)) contrast_i <- "(not set)"
-    subtitle <- paste(
-      lab,
-      paste0("formula: ", formula_i),
-      paste0("contrast: ", contrast_i),
-      sep = "\n"
+    .pathway_write_comparison_pdfs(
+      pathway_analysis_mainlist = pathway_analysis_mainlist,
+      lab = lab,
+      c0 = c0,
+      c1 = c1,
+      de_results = de_results,
+      sample_metadata = sample_metadata,
+      pwayoutdir = pwayoutdir,
+      legacy = legacy,
+      cp.font.size = cp.font.size
     )
 
-    summplots_cats <- list()
-    score_heats <- list()
-    for (catname in names(pathway_analysis_mainlist)) {
-      plot_table <- .pathway_category_plot_table(pathway_analysis_mainlist[[catname]])
-      if (isTRUE(legacy)) {
-        summplots_cats[[catname]] <- .pathway_summary_legacy_plots(
-          plot_table, catname, c0, c1, cp.font.size
-        )
-        score_heats[[catname]] <- list()
-        next
-      }
-      kept <- .pathway_summary_keep(plot_table)
-      summplots_cats[[catname]] <- .pathway_summary_dotplot(kept, catname, subtitle)
-      cluster_heats <- list()
-      if (!is.null(kept) && nrow(kept)) {
-        for (cl in unique(as.character(kept$cluster))) {
-          rows <- kept[as.character(kept$cluster) == cl, , drop = FALSE]
-          entry <- pathway_analysis_mainlist[[catname]][[cl]]
-          de_sub <- de_results[de_results$label == lab & de_results$cluster == cl, , drop = FALSE]
-          cluster_heats[[cl]] <- .pathway_leading_edge_heatmap(
-            rows = .pathway_score_rows(rows, entry$gseares),
-            de_table = de_sub,
-            sample_metadata = sample_metadata,
-            formula = formula_i,
-            contrast = contrast_i,
-            c0 = c0,
-            c1 = c1,
-            label = lab,
-            cluster = cl,
-            category = catname
-          )
-        }
-      }
-      score_heats[[catname]] <- cluster_heats
+    one_list <- stats::setNames(list(pathway_analysis_mainlist), lab)
+    piece <- .flatten_pathway_gsea_results(comps[compidx, , drop = FALSE], one_list)
+    if (is.data.frame(piece) && nrow(piece)) {
+      design <- .pathway_label_design(de_results, lab)
+      piece$formula <- design$formula
+      piece$contrast <- design$contrast
     }
+    pathway_pieces[[length(pathway_pieces) + 1L]] <- piece
+    rm(pathway_analysis_mainlist, one_list, piece)
+    invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
+  }
 
-    pwayoutdir <- paste0(outdir_int, '/pathwayanalysis_crosscondition/', lab, '/')
-    summarypdf <- paste0(pwayoutdir, '/SummaryDotPlots.pdf')
-    pdf(summarypdf, width = 8, height = 8)
-    for (p in summplots_cats) {
-      if (isTRUE(legacy)) {
-        for (one in p) if (!is.null(one)) print(one)
-      } else if (!is.null(p)) {
-        print(p)
-      }
-    }
-    while (!is.null(dev.list())) dev.off()
+  rm(pathways)
+  invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 
-    if (!isTRUE(legacy)) {
-      heatpdf <- paste0(pwayoutdir, '/LeadingEdgeMeanHeatmaps.pdf')
-      pdf(heatpdf, width = 11, height = 8)
-      for (cat_heats in score_heats) {
-        for (one in cat_heats) {
-          if (!is.null(one)) print(one$heatmap)
-        }
-      }
-      while (!is.null(dev.list())) dev.off()
-    }
-
-    return(list(summary = summplots_cats, heatmaps = score_heats))
-    
-    
-    
-  }) # close summary plot across conditons loop
-  
-  
-  pathway_score_heatmaps <- lapply(pathwaysummplots_comps, `[[`, "heatmaps")
-  pathwaysummplots_comps <- lapply(pathwaysummplots_comps, `[[`, "summary")
-  names(pathwaysummplots_comps) <- comps$labels
-  names(pathway_score_heatmaps) <- comps$labels
-  
-  
-  
-  
-  ### for easily reproducing plots and etc, save them as R objects...
-  pwayoutdir <- paste0(outdir_int, '/pathwayanalysis_crosscondition/')
-  pathway_results <- .flatten_pathway_gsea_results(comps, pathway_analysis_mainlist_comps)
-
-  DE_pathways_plot_objects_list <- list(
-    comps = comps,
-    de_results = de_results,
-    pathway_results = pathway_results,
-    pathwaysummplots_comps = pathwaysummplots_comps,
-    pathway_score_heatmaps = pathway_score_heatmaps,
-    pathway_cluster_plots = pathway_analysis_mainlist_comps
+  if (!length(pathway_pieces)) {
+    pathway_results <- .pathway_results_empty()
+  } else {
+    pathway_results <- dplyr::bind_rows(pathway_pieces)
+  }
+  want <- c(
+    "label", "c0", "c1", "formula", "contrast", "cluster", "pathway_category",
+    "pathway", "pval", "padj", "log2err", "ES", "NES", "size", "leadingEdge"
   )
-  
-  
-  #save object sizes...
-  # pwayobjsizedf <- data.frame(obj = names(DE_pathways_plot_objects_list))
-  # pwayobjsizedf$size_bytes <- sapply(DE_pathways_plot_objects_list, object.size, simplify = T)
-  #
-  #
-  # pwayoutdir <- paste0(outdir_int, '/pathwayanalysis_crosscondition/')
-  #
-  # objsizefile <- paste0(pwayoutdir, '/OBJSIZES_DE_pathways_plot_objects_list.csv')
-  #
-  # write.csv(pwayobjsizedf, objsizefile, quote = F, row.names = F)
-  
-  
-  
+  pathway_results <- pathway_results[, intersect(want, colnames(pathway_results)), drop = FALSE]
+
+  pwayoutdir <- paste0(outdir_int, "/pathwayanalysis_crosscondition/")
+  if (!dir.exists(pwayoutdir)) dir.create(pwayoutdir, recursive = TRUE)
+  utils::write.csv(
+    pathway_results,
+    file.path(pwayoutdir, "pathway_results.csv"),
+    quote = FALSE,
+    row.names = FALSE
+  )
+
   DE_pathways_plot_objects_list_file <- scdapp_object_path(
-    paste0(pwayoutdir, '/DE_pathways_plot_objects_list'),
+    paste0(pwayoutdir, "/DE_pathways_plot_objects_list"),
     saving_algorithm
   )
-  
   write_scdapp_object(
-    DE_pathways_plot_objects_list,
+    list(pathway_results = pathway_results),
     DE_pathways_plot_objects_list_file,
     saving_algorithm = saving_algorithm,
     nthreads = nthreads
   )
-  
-  
-  
-  pways_output_list <- list(
-    pathway_results = pathway_results,
-    pathwaysummplots_comps = pathwaysummplots_comps,
-    pathway_score_heatmaps = pathway_score_heatmaps,
-    pathway_cluster_plots = pathway_analysis_mainlist_comps
-  )
 
-  return(pways_output_list)
-  
-  
+  return(list(pathway_results = pathway_results))
+
+
 }
 
 #' Legacy cross-condition GSEA plots
 #'
 #' Runs the same fgsea fit as \code{pathwayanalysis_crosscondition_module()}
-#' and restores the previous figures: a separate summary dot plot for positive
-#' and negative NES, plus a per-cluster \code{dotplot_toppathways.pdf}.
-#' Leading-edge mean heatmaps are not written.
-#'
-#' \code{pathwaysummplots_comps[[label]][[category]]} is a list of two ggplots
-#' named \code{c1} and \code{c0}. Either element is \code{NULL} when that
-#' direction has no pathways.
+#' and writes the previous figures to PDF: a separate summary dot plot for
+#' positive and negative NES, plus a per-cluster \code{dotplot_toppathways.pdf}.
+#' Leading-edge mean heatmaps are not written. Plot objects are not returned.
+#' Rebuild the legacy summary plots with
+#' \code{pathway_comparison_figures(legacy = TRUE)}. Each category is then a
+#' list of two ggplots named \code{c1} and \code{c0}. Either element is
+#' \code{NULL} when that direction has no pathways.
 #'
 #' @inheritParams pathwayanalysis_crosscondition_module
-#' @return The same list as \code{pathwayanalysis_crosscondition_module()},
-#'   with the legacy summary-plot shape and empty
-#'   \code{pathway_score_heatmaps} entries.
+#' @return The same list as \code{pathwayanalysis_crosscondition_module()}.
 #' @export
 pathwayanalysis_crosscondition_legacy <- function(de_results,
                                                   pathways,

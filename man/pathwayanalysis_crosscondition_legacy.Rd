@@ -38,18 +38,15 @@ pathwayanalysis_crosscondition_legacy(
 \item{cp.font.size}{numeric. size of pathway name test in summary plots. larger than 5 will likely result in name overlap and unreadable plots, currently not easy to solve}
 }
 \value{
-The same list as \code{pathwayanalysis_crosscondition_module()},
-with the legacy summary-plot shape and empty
-\code{pathway_score_heatmaps} entries.
+The same list as \code{pathwayanalysis_crosscondition_module()}.
 }
 \description{
 Runs the same fgsea fit as \code{pathwayanalysis_crosscondition_module()}
-and restores the previous figures: a separate summary dot plot for positive
-and negative NES, plus a per-cluster \code{dotplot_toppathways.pdf}.
-Leading-edge mean heatmaps are not written.
-}
-\details{
-\code{pathwaysummplots_comps[[label]][[category]]} is a list of two ggplots
-named \code{c1} and \code{c0}. Either element is \code{NULL} when that
-direction has no pathways.
+and writes the previous figures to PDF: a separate summary dot plot for
+positive and negative NES, plus a per-cluster \code{dotplot_toppathways.pdf}.
+Leading-edge mean heatmaps are not written. Plot objects are not returned.
+Rebuild the legacy summary plots with
+\code{pathway_comparison_figures(legacy = TRUE)}. Each category is then a
+list of two ggplots named \code{c1} and \code{c0}. Either element is
+\code{NULL} when that direction has no pathways.
 }

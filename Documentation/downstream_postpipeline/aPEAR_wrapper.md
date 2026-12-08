@@ -29,7 +29,7 @@ remotes::install_url('https://cran.r-project.org/src/contrib/Archive/aPEAR/aPEAR
 
 ## 1. Inputs from pipeline: 
 
-From the pipeline, you will need `DE_pathways_plot_objects_list.qs2` by default (`saving_algorithm = "RDS"` writes `.rds` instead). It is here:
+From the pipeline, you will need `DE_pathways_plot_objects_list.qs2` by default (`saving_algorithm = "RDS"` writes `.rds` instead). It is a list whose only element is `pathway_results`, the flat GSEA table. Plot objects are not saved. Differential expression stays in `differentialexpression_crosscondition/`. The file is here:
 
 ```text
 scDAPP_outdir/

@@ -162,20 +162,18 @@ if (is.null(pw)) {
   cat("Pathway analysis was not run.\n")
 } else if (is.data.frame(pw$pathway_results)) {
   cat("GSEA summary dot plots. Per-cluster tables are written under the pathway output directory.\n\n")
-  plots <- pw$pathwaysummplots_comps
-  if (is.list(plots)) {
-    for (lab in names(plots)) {
-      cat("\n\n## ", lab, "\n\n", sep = "")
-      cats <- plots[[lab]]
-      if (inherits(cats, "gg")) {
-        print_plot(cats)
-      } else if (is.list(cats)) {
-        for (cat_name in names(cats)) {
-          cat("\n\n### ", cat_name, "\n\n", sep = "")
-          print_plot(cats[[cat_name]])
-        }
+  labels <- unique(as.character(pw$pathway_results$label))
+  for (lab in labels) {
+    cat("\n\n## ", lab, "\n\n", sep = "")
+    figs <- scDAPP::pathway_comparison_figures(pw$pathway_results, label = lab)
+    cats <- figs$summary
+    if (is.list(cats)) {
+      for (cat_name in names(cats)) {
+        cat("\n\n### ", cat_name, "\n\n", sep = "")
+        print_plot(cats[[cat_name]])
       }
     }
+    rm(figs)
   }
 }
 ```

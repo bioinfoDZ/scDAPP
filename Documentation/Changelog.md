@@ -34,6 +34,7 @@ For all changes, please update changelog and use Year-Month-Day
 - The HTML report Run time section lists wall-clock time for each code chunk in the order it ran, then the total hours for the whole report.
 - Add `conda_env/2026_scdappv2.yml`: R >= 4.5, Seurat >= 5, and the v2 feature packages that are on conda (`harmony`, `mclust`, `clusterProfiler`, `variancePartition`, `miloR`, `DESeq2`, `presto`). `2025scdapp.yml` remains for existing environments. `RISC` and `DoubletFinder` are still installed from GitHub.
 - MSigDB pathway cache; cell-type marker ORA; DEG bar/dot plots; per-sample QC modules and `attach_scDAPP_pipeline_libraries()`.
+- Pathway GSEA no longer keeps ggplot or heatmap objects in memory or in `DE_pathways_plot_objects_list.qs2`. That file, and `pathway_results.csv`, store the pathway results table. Summary dot plots and leading-edge heatmaps are still written to PDF and drawn in the HTML report, rebuilt from the table one comparison at a time.
 
 
 

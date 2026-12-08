@@ -39,10 +39,11 @@ pathwayanalysis_crosscondition_module(
 \item{cp.font.size}{numeric. size of pathway name test in summary plots. larger than 5 will likely result in name overlap and unreadable plots, currently not easy to solve}
 }
 \value{
-A list with \code{pathway_results} (flat data.frame), \code{pathwaysummplots_comps}
-(one summary dot plot per category, or \code{NULL}), \code{pathway_score_heatmaps}
-(leading-edge mean heatmaps per category per cluster), and
-\code{pathway_cluster_plots} (nested gseares objects per cluster).
+A list with \code{pathway_results}, a flat data.frame of significant
+pathways (one row per pathway, cluster, category, and comparison).
+Summary dot plots and leading-edge heatmaps are written to PDF under
+\code{outdir_int} and are not kept in memory. Rebuild them with
+\code{pathway_comparison_figures()}.
 }
 \description{
 This function is a modular component of the scRNAseq pipeline. Perform GSEA analysis via the FGSEA package on the results of differential expression (DE) analysis for cross-condition comparison. Multiple conditions are supported. Plots and tables are saved.
@@ -68,9 +69,14 @@ workernum = 6,
 outdir_int = outdir_int
 )
 
-# Access the output files (also saved under outdir_int):
+# Access the results table (also saved under outdir_int):
 pathway_results <- pways_output_list$pathway_results
-pathwaysummplots_comps <- pways_output_list$pathwaysummplots_comps
+figs <- pathway_comparison_figures(
+  pathway_results,
+  label = pathway_results$label[1],
+  de_results = de_results,
+  sample_metadata = sample_metadata
+)
 
 }
 }

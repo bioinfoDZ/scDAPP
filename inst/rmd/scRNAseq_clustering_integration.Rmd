@@ -6066,38 +6066,8 @@ pways_output_list <- pathwayanalysis_crosscondition_module(
 
 
 pathway_results <- pways_output_list$pathway_results
-pathwaysummplots_comps <- pways_output_list$pathwaysummplots_comps
-pathway_score_heatmaps_comps <- pways_output_list$pathway_score_heatmaps
-pathway_analysis_mainlist_comps <- pways_output_list$pathway_cluster_plots
-
-
-
-### for easily reproducing plots and etc, save them as R objects...
-
-DE_pathways_plot_objects_list <- list(comps = comps,
-                                      de_results = de_results,
-                                      pathway_results = pathway_results,
-                                      pathway_cluster_plots = pathway_analysis_mainlist_comps,
-                                      pathwaysummplots_comps = pathwaysummplots_comps,
-                                      pathway_score_heatmaps = pathway_score_heatmaps_comps,
-                                      crossconditionDE_padj_thres = crossconditionDE_padj_thres,
-                                      crossconditionDE_lfc_thres = crossconditionDE_lfc_thres,
-                                      crossconditionDE_min.pct = crossconditionDE_min.pct)
-
-
-
-
-DE_pathways_plot_objects_list_file <- scDAPP::scdapp_object_path(
-  file.path(pwayoutdir, "DE_pathways_plot_objects_list"),
-  saving_algorithm
-)
-
-scDAPP::write_scdapp_object(
-  DE_pathways_plot_objects_list,
-  DE_pathways_plot_objects_list_file,
-  saving_algorithm = saving_algorithm,
-  nthreads = workernum
-)
+rm(pways_output_list)
+invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 
 
 
@@ -6157,17 +6127,6 @@ for(compidx in c(1:compslen) ){
   c1 <- comps$c1[compidx]
   c0 <- comps$c0[compidx]
   lab <- comps$label[compidx]
-  
-  #get pway results full list (nested cluster plots; tables are in pathway_results)
-  pathway_analysis_mainlist <- pathway_analysis_mainlist_comps[[lab]]
-  if (is.null(pathway_analysis_mainlist)) {
-    pathway_analysis_mainlist <- list()
-  }
-  
-  #get pway summary plots
-  summplots_cats <- pathwaysummplots_comps[[lab]]
-  
-  
   
   # get the deplots
   deplotlist <- DEplots_comps[[lab]]
@@ -6481,28 +6440,21 @@ for(compidx in c(1:compslen) ){
   c0 <- comps$c0[compidx]
   lab <- comps$label[compidx]
 
-  pathway_analysis_mainlist <- pathway_analysis_mainlist_comps[[lab]]
-  if (is.null(pathway_analysis_mainlist)) {
-    pathway_analysis_mainlist <- list()
-  }
-
-  summplots_cats <- pathwaysummplots_comps[[lab]]
-  score_heats <- NULL
-  if (!is.null(pathway_score_heatmaps_comps)) {
-    score_heats <- pathway_score_heatmaps_comps[[lab]]
-  }
+  figs <- scDAPP::pathway_comparison_figures(
+    pathway_results = pathway_results,
+    label = lab,
+    de_results = de_results,
+    sample_metadata = sample_metadata
+  )
+  summplots_cats <- figs$summary
+  score_heats <- figs$heatmaps
+  pathway_analysis_main_nonull <- summplots_cats
 
   cat(sprintf("\n\n## %s\n\n", lab))
   
   
   
   
-  
-  
-  # print the pathway analysis
-  
-  
-  pathway_analysis_main_nonull <- pathway_analysis_mainlist[lengths(pathway_analysis_mainlist) != 0]
   
   
   # One combined summary dot plot per category, then leading-edge heatmaps per cluster.
@@ -6539,9 +6491,10 @@ for(compidx in c(1:compslen) ){
     }
 
   } # close category by category for loop
-  
-  
-  
+
+  rm(figs, summplots_cats, score_heats)
+  invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
+
 } # close comparisons loop
 
 

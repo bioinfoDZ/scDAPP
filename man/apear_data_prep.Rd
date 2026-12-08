@@ -7,10 +7,10 @@
 apear_data_prep(object, show_Category = TRUE, ...)
 }
 \arguments{
-\item{object}{An object from scDAPP pathway analysis, expected to be an RDS
-file located at \code{multisample_integration/pathwayanalysis_crosscondition/DE_pathways_plot_objects_list.rds}.
-The object must be a list containing pathway analysis results structured
-specifically for compatibility with this function.}
+\item{object}{An object from scDAPP pathway analysis, the list saved at
+\code{multisample_integration/pathwayanalysis_crosscondition/DE_pathways_plot_objects_list.qs2}
+(or \code{.rds}). It must contain a non-empty \code{pathway_results} data.frame.
+Plot objects are not part of that file.}
 
 \item{show_Category}{Logical; if TRUE (default), includes the MSIGDB category in
 the cluster description. This affects the transformation of pathway names based

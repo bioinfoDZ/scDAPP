@@ -6,10 +6,10 @@
 #' MSIGDB categories (e.g., Hallmark) into a designated column. This function 
 #' requires `tidyverse` for data manipulation and string operations.
 #'
-#' @param object An object from scDAPP pathway analysis, expected to be an RDS 
-#' file located at `multisample_integration/pathwayanalysis_crosscondition/DE_pathways_plot_objects_list.rds`. 
-#' The object must be a list containing pathway analysis results structured 
-#' specifically for compatibility with this function.
+#' @param object An object from scDAPP pathway analysis, the list saved at
+#' `multisample_integration/pathwayanalysis_crosscondition/DE_pathways_plot_objects_list.qs2`
+#' (or `.rds`). It must contain a non-empty `pathway_results` data.frame.
+#' Plot objects are not part of that file.
 #' @param show_Category Logical; if TRUE (default), includes the MSIGDB category in 
 #' the cluster description. This affects the transformation of pathway names based 
 #' on the presence of certain prefixes (e.g., "HALLMARK_").

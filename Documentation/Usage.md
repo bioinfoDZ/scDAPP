@@ -525,7 +525,10 @@ outdir/
     │   └── Propellertest/{label}/
     ├── differentialexpression_crosscondition/   # all / significant / summary CSVs
     │   └── plots/{label}.pdf
-    ├── pathwayanalysis_crosscondition/{label}/  # SummaryDotPlots.pdf, LeadingEdgeMeanHeatmaps.pdf, category/cluster tables
+    ├── pathwayanalysis_crosscondition/
+    │   ├── pathway_results.csv                 # flat GSEA table
+    │   ├── DE_pathways_plot_objects_list.qs2   # same table only; plot objects are not saved
+    │   └── {label}/                            # SummaryDotPlots.pdf, LeadingEdgeMeanHeatmaps.pdf, category/cluster tables
     └── differential_abundance_Milo/{label}/     # da_results.csv, beeswarm, neighborhood graph, MA plot
 ```
 
