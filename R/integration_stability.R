@@ -57,19 +57,21 @@
     filename_prefix = "",
     verbose = FALSE
 ) {
+  alg <- if (is.null(backend$saving_algorithm)) "qs2" else backend$saving_algorithm
   for (pcs_k in .stability_pcs_values_from_paramfield(params_to_run)) {
     params_k <- .stability_params_with_pcs(params_to_run, pcs_k)
+    out_paths <- vapply(params_k, function(params_i) {
+      scdapp_object_path(file.path(savedir, paste0(filename_prefix, params_i)), alg)
+    }, character(1))
+    # Resume: a PC whose clusterings are all saved needs no integration.
+    if (all(file.exists(out_paths))) next
     int_state <- NULL
     try({
       int_state <- backend$integrate_at_pcs(pcs_k)
     }, silent = !verbose)
     if (is.null(int_state)) next
-    alg <- if (is.null(backend$saving_algorithm)) "qs2" else backend$saving_algorithm
     for (params_i in params_k) {
-      out_path <- scdapp_object_path(
-        file.path(savedir, paste0(filename_prefix, params_i)),
-        alg
-      )
+      out_path <- out_paths[[params_i]]
       if (file.exists(out_path)) next
       parsed <- .parse_stability_param_id(params_i)
       outdf <- NULL
@@ -555,11 +557,29 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     risc_louvain_neighbors,
     globrefdir,
     verbose = FALSE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    risc_fast = FALSE,
+    risc_svd_nv = NULL
 ) {
   scDAPP::set_parallel_blas_threads()
   try({
     risclist <- read_scdapp_object(path_risclist_temp, nthreads = 1L)
+    if (isTRUE(risc_fast)) {
+      fns <- scDAPP:::.risc_fast_stability_fns(
+        risclist,
+        sample_metadata,
+        risc_reference,
+        svd_nv = if (is.null(risc_svd_nv)) max(scDAPP:::.stability_pcs_values_from_paramfield(params_for_pc)) else risc_svd_nv,
+        RISC_louvain_neighbors = risc_louvain_neighbors
+      )
+      scDAPP:::.stability_sweep_save_params(
+        c(list(saving_algorithm = saving_algorithm), fns),
+        params_for_pc,
+        globrefdir,
+        verbose = verbose
+      )
+      return(invisible(NULL))
+    }
     backend <- list(
       saving_algorithm = saving_algorithm,
       integrate_at_pcs = function(pcs) {
@@ -669,7 +689,9 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     propcells.perrep,
     bootstrapresdir,
     verbose = FALSE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    risc_fast = FALSE,
+    risc_svd_nv = NULL
 ) {
   scDAPP::set_parallel_blas_threads()
   set.seed(repi)
@@ -700,6 +722,22 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         "' missing from subsample; skipping replicate.",
         call. = FALSE
       )
+    } else if (isTRUE(risc_fast)) {
+      fns <- scDAPP:::.risc_fast_stability_fns(
+        risclist,
+        sample_metadata,
+        risc_reference,
+        svd_nv = if (is.null(risc_svd_nv)) max(scDAPP:::.stability_pcs_values_from_paramfield(paramfield)) else risc_svd_nv,
+        RISC_louvain_neighbors = RISC_louvain_neighbors
+      )
+      scDAPP:::.stability_sweep_save_params(
+        c(list(saving_algorithm = saving_algorithm), fns),
+        paramfield,
+        bootstrapresdir,
+        filename_prefix = paste0(bs_id, "."),
+        verbose = verbose
+      )
+      invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
     } else {
       backend <- list(
         saving_algorithm = saving_algorithm,
@@ -800,9 +838,12 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     risc_reference = NULL,
     risc_ncore = 1L,
     input_seurat_obj = FALSE,
-    RISC_louvain_neighbors = 10L
+    RISC_louvain_neighbors = 10L,
+    risc_svd_nv = NULL
 ) {
+  risc_fast <- isTRUE(config$risc_fast)
   state <- new.env(parent = emptyenv())
+  state$fast_fns <- NULL
   state$mdlist <- mdlist
   state$sample_metadata <- sample_metadata
   state$tmpobjdir <- tmpobjdir
@@ -829,11 +870,14 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     risc_ncore = as.integer(risc_ncore)[1],
     input_seurat_obj = input_seurat_obj,
     RISC_louvain_neighbors = RISC_louvain_neighbors,
+    risc_fast = risc_fast,
+    risc_svd_nv = risc_svd_nv,
     get_globmd = function() state$globmd,
     get_risclist = function() state$risclist,
     get_matlist = function() state$matlist,
     set_risc_reference = function(code) {
       state$risc_reference <<- code
+      state$fast_fns <<- NULL
     },
     prep_reference = function() {
       state$matlist <<- .stability_load_matlist(
@@ -852,11 +896,24 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         risc_ncore = state$risc_ncore
       )
       state$globmd <<- do.call(rbind, state$mdlist)
+      state$fast_fns <<- NULL
       invisible(state$risclist)
     },
     integrate_at_pcs = function(pcs) {
       if (is.null(state$risclist)) {
         stop("Call prep_reference() before integrate_at_pcs() for RISC.", call. = FALSE)
+      }
+      if (risc_fast) {
+        if (is.null(state$fast_fns)) {
+          state$fast_fns <<- .risc_fast_stability_fns(
+            state$risclist,
+            state$sample_metadata,
+            state$risc_reference,
+            svd_nv = if (is.null(risc_svd_nv)) pcs else risc_svd_nv,
+            RISC_louvain_neighbors = state$RISC_louvain_neighbors
+          )
+        }
+        return(state$fast_fns$integrate_at_pcs(pcs))
       }
       .risc_stability_integrate(
         state$risclist,
@@ -867,6 +924,13 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       )
     },
     cluster_at_integrated = function(risc_state, pcs, res) {
+      if (risc_fast) {
+        return(data.frame(
+          barcode = risc_state$barcodes,
+          cluster = .risc_fast_louvain(risc_state$graph, res),
+          stringsAsFactors = FALSE
+        ))
+      }
       .risc_stability_cluster_at(
         risc_state,
         pcs,
@@ -903,7 +967,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     risc_reference = NULL,
     risc_ncore = 1L,
     input_seurat_obj = FALSE,
-    RISC_louvain_neighbors = 10L
+    RISC_louvain_neighbors = 10L,
+    risc_svd_nv = NULL
 ) {
   if (config$engine == "RISC") {
     if (is.null(mdlist)) {
@@ -929,7 +994,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       risc_reference = risc_reference,
       risc_ncore = risc_ncore,
       input_seurat_obj = input_seurat_obj,
-      RISC_louvain_neighbors = RISC_louvain_neighbors
+      RISC_louvain_neighbors = RISC_louvain_neighbors,
+      risc_svd_nv = risc_svd_nv
     ))
   }
   if (is.null(tmpobjdir)) {
@@ -1283,6 +1349,12 @@ cluster_stability_sweep <- function(
       risc_ncore <- backend$risc_ncore
       risc_reference <- backend$risc_reference
       sample_metadata <- backend$sample_metadata
+      risc_fast <- isTRUE(backend$risc_fast)
+      risc_svd_nv <- if (is.null(backend$risc_svd_nv)) {
+        max(.stability_pcs_values_from_paramfield(paramfield))
+      } else {
+        backend$risc_svd_nv
+      }
       cl <- parallel::makeCluster(ref_workers, outfile = "")
       doParallel::registerDoParallel(cl)
       .stability_cluster_register_workers(cl)
@@ -1296,7 +1368,9 @@ cluster_stability_sweep <- function(
           "risc_louvain_neighbors",
           "globrefdir",
           "globparamfield_run",
-          "verbose"
+          "verbose",
+          "risc_fast",
+          "risc_svd_nv"
         ),
         envir = environment()
       )
@@ -1314,7 +1388,9 @@ cluster_stability_sweep <- function(
           risc_louvain_neighbors,
           globrefdir,
           verbose,
-          saving_algorithm
+          saving_algorithm,
+          risc_fast = risc_fast,
+          risc_svd_nv = risc_svd_nv
         )
       }
       parallel::stopCluster(cl)
@@ -1416,6 +1492,12 @@ cluster_stability_sweep <- function(
       risc_ncore <- backend$risc_ncore
       risc_reference <- backend$risc_reference
       sample_metadata <- backend$sample_metadata
+      risc_fast <- isTRUE(backend$risc_fast)
+      risc_svd_nv <- if (is.null(backend$risc_svd_nv)) {
+        max(.stability_pcs_values_from_paramfield(paramfield))
+      } else {
+        backend$risc_svd_nv
+      }
       if (bs_workers <= 1L) {
         for (repi in bootstrap_rep_ids) {
           .stability_bootstrap_worker_risc(
@@ -1432,7 +1514,9 @@ cluster_stability_sweep <- function(
             propcells.perrep,
             bootstrapresdir,
             verbose,
-            saving_algorithm
+            saving_algorithm,
+            risc_fast = risc_fast,
+            risc_svd_nv = risc_svd_nv
           )
         }
       } else {
@@ -1454,7 +1538,9 @@ cluster_stability_sweep <- function(
             "samplecolumn",
             "propcells.perrep",
             "bootstrapresdir",
-            "verbose"
+            "verbose",
+            "risc_fast",
+            "risc_svd_nv"
           ),
           envir = environment()
         )
@@ -1477,7 +1563,9 @@ cluster_stability_sweep <- function(
             propcells.perrep,
             bootstrapresdir,
             verbose,
-            saving_algorithm
+            saving_algorithm,
+            risc_fast = risc_fast,
+            risc_svd_nv = risc_svd_nv
           )
         }
         parallel::stopCluster(cl)
@@ -1716,7 +1804,8 @@ auto_integration_cluster_params <- function(
     risc_reference = risc_reference,
     risc_ncore = risc_ncore,
     input_seurat_obj = input_seurat_obj,
-    RISC_louvain_neighbors = RISC_louvain_neighbors
+    RISC_louvain_neighbors = RISC_louvain_neighbors,
+    risc_svd_nv = max(.stability_pcs_values_from_paramfield(paramfield))
   )
   if (sweep_config$engine != "RISC") {
     backend$tmpobjdir <- tmpobjdir

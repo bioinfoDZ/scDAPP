@@ -20,6 +20,8 @@ For all changes, please update changelog and use Year-Month-Day
 
 - Multi-backend integration via `integration_method` (RISC default, plus Seurat CCA/RPCA/Harmony and SCT variants); integrated RISC assay renamed to `Integrated_RISC`.
 - Cluster-stability auto-tuning: `pcs_int` / `res_int` can be `"auto"` (bootstrap ARI + Jaccard) before the final integration.
+- `integration_method = "RISC_Fast"` (2026.12.15): RISC with a vectorized RPCI embedding and OLS correction, no eigen adjustment, one reference SVD per bootstrap replicate, and one neighbour graph per PC count in the stability sweep. About 115x faster per bootstrap replicate and 70x faster for the final integration on an 8-sample, 4,000-cell test set. Same results as `RISC` at 10 PCs or fewer; above 10 PCs it clusters on `pcs` real components instead of `pcs - ceiling(pcs / 10)` real components plus noise columns. `RISC` is unchanged.
+- Stability sweep resume no longer re-integrates a PC count whose clusterings are all saved.
 - RISC reference default `"autoV2"` (product of InPlot cluster × Stv / mean KS, after a KS outlier veto); chosen sample is frozen for the stability sweep and final integration (`"auto"` / `"autoV1"` keeps the legacy heuristic).
 
 

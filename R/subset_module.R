@@ -871,9 +871,10 @@ subset_module <- function(
   stability_workernum <- resolve_stability_workernum(workernum, stability_workernum)
 
   method <- .subset_parent_method(sobjint, integration_method)
-  if (is.null(reintegrate)) reintegrate <- !identical(method, "RISC")
+  is_risc_parent <- method %in% c("RISC", "RISC_Fast")
+  if (is.null(reintegrate)) reintegrate <- !is_risc_parent
   reintegrate <- isTRUE(reintegrate)
-  if (!reintegrate && !identical(method, "RISC")) {
+  if (!reintegrate && !is_risc_parent) {
     stop(
       "reintegrate = FALSE is only supported for RISC, which stores Integrated_RISC.",
       call. = FALSE

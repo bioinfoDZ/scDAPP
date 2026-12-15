@@ -13,7 +13,9 @@
   risc_louvain_neighbors,
   globrefdir,
   verbose = FALSE,
-  saving_algorithm = "qs2"
+  saving_algorithm = "qs2",
+  risc_fast = FALSE,
+  risc_svd_nv = NULL
 )
 }
 \description{

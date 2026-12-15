@@ -126,7 +126,7 @@ on the full unfiltered matrix before autofilter (for cluster-level QC diagnostic
 
 \item{RISC_louvain_neighbors}{integer, default = 10; number of nearest neighbors to consider during clustering; see \code{RISC::scCluster()} or \code{scDAPP::scCluster_louvain_res()} where implementation of this is unchanged}
 
-\item{integration_method}{character; sample integration backend. One of \code{RISC} (default) or Seurat v5 \code{IntegrateLayers} methods (\code{CCAIntegration}, \code{RPCAIntegration}, \code{CCAIntegration_SCT}, \code{RPCAIntegration_SCT}, \code{HarmonyIntegration}). See \code{integration_method_choices()}.}
+\item{integration_method}{character; sample integration backend. One of \code{RISC} (default), \code{RISC_Fast} (RISC with a vectorized embedding and OLS correction and no eigen adjustment; much faster stability sweeps, results differ from \code{RISC} above 10 PCs), or Seurat v5 \code{IntegrateLayers} methods (\code{CCAIntegration}, \code{RPCAIntegration}, \code{CCAIntegration_SCT}, \code{RPCAIntegration_SCT}, \code{HarmonyIntegration}). See \code{integration_method_choices()}.}
 
 \item{DE_test}{a string, default is 'EdgeR-LRT' when Pseudobulk_mode is set to True, or 'wilcox' when Pseudobulk_mode is False. Can be "DESeq2", "DESeq2-LRT", "EdgeR", "EdgeR-LRT", "EdgeR-QLF", or "Dream" for pseudobulk (Dream requires Bioconductor \code{variancePartition} and a \code{(1|var)} term in \code{comps$formula}, e.g. \code{~ Condition + (1|Patient)}), or any of the tests supported by the "test.use" argument in the FindMarkers function in Seurat; see \code{?Seurat::FindMarkers} for more. Note the Seurat "roc" test is not included, and some additional packages like DESeq2 may require installation.}
 

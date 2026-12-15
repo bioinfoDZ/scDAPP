@@ -3,6 +3,8 @@
 #' Run multi-sample integration (dispatcher)
 #'
 #' @param integration_method One of \code{integration_method_choices()}; default \code{"RISC"}.
+#'   \code{"RISC_Fast"} runs the same RISC workflow with a vectorized embedding and
+#'   OLS correction and without RISC's eigen adjustment.
 #' @param sample_metadata data.frame with Sample, Condition, Code.
 #' @param sobjlist Named list of per-sample Seurat objects (for prep), or NULL if using \code{tmpobjdir}.
 #' @param mdlist Named list of metadata per sample; required for RISC.
@@ -555,16 +557,27 @@ run_risc_integration <- function(
   invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 
   eigens <- config$pcs_int
-  data0 <- RISC::scMultiIntegrate(
-    objects = data0,
-    eigens = eigens,
-    add.Id = NULL,
-    var.gene = var0,
-    align = "OLS",
-    npc = 50,
-    adjust = TRUE,
-    ncore = workernum
-  )
+  if (isTRUE(config$risc_fast)) {
+    # Same RPCI embedding and OLS correction, vectorized; no eigen adjustment,
+    # so cell.pls has exactly `eigens` real components.
+    data0 <- .risc_fast_multi_integrate(
+      data0,
+      eigens = eigens,
+      var.gene = var0,
+      adjust = FALSE
+    )
+  } else {
+    data0 <- RISC::scMultiIntegrate(
+      objects = data0,
+      eigens = eigens,
+      add.Id = NULL,
+      var.gene = var0,
+      align = "OLS",
+      npc = 50,
+      adjust = TRUE,
+      ncore = workernum
+    )
+  }
   rm(var0)
   invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 

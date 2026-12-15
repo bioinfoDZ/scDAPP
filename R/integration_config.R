@@ -18,6 +18,7 @@ NULL
 integration_method_choices <- function() {
   c(
     "RISC",
+    "RISC_Fast",
     "CCAIntegration",
     "RPCAIntegration",
     "CCAIntegration_SCT",
@@ -146,10 +147,13 @@ resolve_integration_config <- function(
     )
   }
 
-  if (method == "RISC") {
+  if (method %in% c("RISC", "RISC_Fast")) {
+    risc_fast <- identical(method, "RISC_Fast")
     return(list(
       method = method,
       engine = "RISC",
+      risc_fast = risc_fast,
+      risc_adjust = !risc_fast,
       normalization_method = NA_character_,
       integrate_layers_method = NA_character_,
       cluster_reduction = "pca",
@@ -162,7 +166,11 @@ resolve_integration_config <- function(
       de_wilcox_slot = "data",
       default_assay = "Integrated_RISC",
       cluster_column_prefix = "RISC_Louvain",
-      report_label = "Robust Integration of Single Cell RNA-seq (RISC)",
+      report_label = if (risc_fast) {
+        "Robust Integration of Single Cell RNA-seq (RISC, fast embedding, no eigen adjustment)"
+      } else {
+        "Robust Integration of Single Cell RNA-seq (RISC)"
+      },
       pcs_int = pcs_int,
       res_int = res_int,
       pcs_int_auto = pcs_auto,

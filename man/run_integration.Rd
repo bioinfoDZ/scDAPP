@@ -30,7 +30,9 @@ run_integration(
 )
 }
 \arguments{
-\item{integration_method}{One of \code{integration_method_choices()}; default \code{"RISC"}.}
+\item{integration_method}{One of \code{integration_method_choices()}; default \code{"RISC"}.
+\code{"RISC_Fast"} runs the same RISC workflow with a vectorized embedding and
+OLS correction and without RISC's eigen adjustment.}
 
 \item{sample_metadata}{data.frame with Sample, Condition, Code.}
 

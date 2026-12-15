@@ -14,7 +14,8 @@
   risc_reference = NULL,
   risc_ncore = 1L,
   input_seurat_obj = FALSE,
-  RISC_louvain_neighbors = 10L
+  RISC_louvain_neighbors = 10L,
+  risc_svd_nv = NULL
 )
 }
 \description{

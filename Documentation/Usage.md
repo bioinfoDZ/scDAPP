@@ -242,10 +242,17 @@ To select a label transfer reference, it is recommended to use a tissue as simil
 
 scDAPP v2.0 allows you to select from a suite of intergration methods: `RISC` is the default.
 
+`RISC_Fast` runs the same RISC workflow (reference sample, RPCI embedding, OLS correction, Louvain clustering, the same assays and outputs) with two differences:
+
+- **Vectorized computation.** `RISC::scMultiIntegrate()` builds a dense reference-cells × all-cells matrix and fits its OLS correction one gene at a time. `RISC_Fast` computes the same embedding from a much smaller matrix and the same OLS correction in one pass. In the stability sweep it skips the OLS correction (clustering never reads it), computes one reference SVD per bootstrap replicate for every PC count, and builds each neighbour graph once for all resolutions. This is what makes large stability sweeps practical.
+- **No eigen adjustment.** With its default `adjust = TRUE`, RISC builds `pcs - ceiling(pcs / 10)` components when `pcs` is above 10 (15 → 13, 50 → 45), while scDAPP clusters and runs UMAP on `pcs` columns. The extra columns carry no signal: they are arbitrary directions with zero singular value, and they change when the random seed changes. `RISC_Fast` builds exactly `pcs` components and uses all of them.
+
+At 10 PCs or fewer, `RISC_Fast` gives the same embedding and clusters as `RISC`. Above 10 PCs the embedding is wider by `ceiling(pcs / 10)` real components and has no noise columns, so clusters and stability scores differ from `RISC` runs. Do not mix `RISC` and `RISC_Fast` results, or resume one from the other's `RawOuts/`.
+
 For `HarmonyIntegration`, `CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, and `RPCAIntegration_SCT`, integration uses Seurat v5 `IntegrateLayers` on a merged object (no RISC reference sample). Batch-corrected signal is stored in **reductions**, not a merged `integrated` expression assay; see [Integration assays and reductions](#integration-assays-and-reductions). **Read [Integration runtime expectations](#integration-runtime-expectations) before choosing RPCA methods** — they can be extremely slow compared to CCA or Harmony.
 
 
-#### `risc_reference`: RISC reference selection (`integration_method = "RISC"` only)
+#### `risc_reference`: RISC reference selection (`integration_method = "RISC"` or `"RISC_Fast"` only)
 
 When using RISC integration, the pipeline runs the ["Robust Integration of Single Cell RNA-seq" (RISC)](https://www.nature.com/articles/s41587-021-00859-x) workflow via the [RISC R package](https://github.com/bioinfoDZ/RISC).
 
@@ -310,7 +317,7 @@ These parameters allow for control of sophisticated analysis methods.
 - `refdatapath` string, path to a Seurat object .rds file, pre-processed with `Seurat::SCTransform()`, with a column called "Celltype" in its meta.data. Ignored if `use_labeltransfer` = F.
 - `m_reference` string, path to .rds file containing output of `Seurat::FindAllMarkers` run on the reference object specified above. Ignored if `use_labeltransfer` = F
 
-- `integration_method` - character, default `RISC`. One of `integration_method_choices()`: `RISC`; Seurat v5 `CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, `RPCAIntegration_SCT`, and `HarmonyIntegration`. See **Integration method dependencies**, **Integration assays and reductions**, **Cross-condition DE and integration method**, and **Integration runtime expectations** below.
+- `integration_method` - character, default `RISC`. One of `integration_method_choices()`: `RISC`, `RISC_Fast` (see [`integration_method`](#2-integration_method-which-integration-method-to-pick)); Seurat v5 `CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, `RPCAIntegration_SCT`, and `HarmonyIntegration`. See **Integration method dependencies**, **Integration assays and reductions**, **Cross-condition DE and integration method**, and **Integration runtime expectations** below.
 
 - `risc_reference` - string; RISC reference (RISC integration only). Default `"autoV2"` (product of InPlot cluster × Stv / mean KS, after a KS veto). `"auto"` / `"autoV1"` is the legacy heuristic. A `Code` or `Sample` name forces that reference for the stability sweep and the final integration.
 
@@ -451,7 +458,7 @@ Seurat v5 `IntegrateLayers` methods store batch-corrected coordinates in **reduc
 
 | `integration_method` | Cluster reduction | UMAP reduction | Default / plot assay | Integrated expression |
 |----------------------|-------------------|----------------|----------------------|------------------------|
-| `RISC` | `pca` | `umap` | `Integrated_RISC` | `Integrated_RISC` assay (log-normalized) |
+| `RISC`, `RISC_Fast` | `pca` | `umap` | `Integrated_RISC` | `Integrated_RISC` assay (log-normalized) |
 | `CCAIntegration` | `integrated.cca` | `umap.cca` | `RNA` | reductions only |
 | `RPCAIntegration` | `integrated.dr` | `umap.dr` | `RNA` | reductions only |
 | `HarmonyIntegration` | `harmony` | `umap.harmony` | `RNA` | reductions only |
@@ -470,7 +477,7 @@ Cross-condition DE uses the integrated cluster column and assay settings from `r
 
 | `integration_method` | Wilcox assay / slot |
 |----------------------|---------------------|
-| `RISC` | `Integrated_RISC` / `data` |
+| `RISC`, `RISC_Fast` | `Integrated_RISC` / `data` |
 | `CCAIntegration`, `RPCAIntegration`, `HarmonyIntegration` | `RNA` / `data` |
 | `CCAIntegration_SCT`, `RPCAIntegration_SCT` | `SCT` / `data` |
 
