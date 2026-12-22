@@ -4,7 +4,14 @@
 \alias{doubletfinderwrapper}
 \title{DoubletFinder Wrapper}
 \usage{
-doubletfinderwrapper(seuratobject, clusters, autofilterres, num.cores, sct)
+doubletfinderwrapper(
+  seuratobject,
+  clusters,
+  autofilterres,
+  num.cores,
+  sct,
+  seed = 2022L
+)
 }
 \arguments{
 \item{seuratobject}{A Seurat object, pre-proc with \code{Seurat::SCTransform()}}
@@ -14,6 +21,10 @@ doubletfinderwrapper(seuratobject, clusters, autofilterres, num.cores, sct)
 \item{autofilterres}{optional, output of \code{scDAPP::autofilter()} whether to return the the autofilter result with updated \code{autofilterres$cellstatus} taking into account doublet status}
 
 \item{num.cores}{integer, num.cores to use for \code{DoubletFinder::paramSweep}}
+
+\item{seed}{integer, default 2022. Random seed set before
+\code{DoubletFinder::paramSweep()} and before \code{DoubletFinder::doubletFinder()},
+which both sample artificial doublets.}
 }
 \value{
 if \code{autofilterres} is provided, it will return \code{autofilterres} with updated \code{autofilterres$cellstatus}, if not it will return a data.frame with doublet information and score.

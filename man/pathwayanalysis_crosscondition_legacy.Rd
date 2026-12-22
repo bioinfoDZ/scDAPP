@@ -15,7 +15,8 @@ pathwayanalysis_crosscondition_legacy(
   outdir_int,
   cp.font.size,
   saving_algorithm = "qs2",
-  nthreads = 1L
+  nthreads = 1L,
+  pathway_seed = 2022L
 )
 }
 \arguments{
@@ -36,6 +37,11 @@ pathwayanalysis_crosscondition_legacy(
 \item{outdir_int}{string, directory to save pathways to. Will create a sub-directory called "pathwayanalysis_crosscondition" and save inside of there.}
 
 \item{cp.font.size}{numeric. size of pathway name test in summary plots. larger than 5 will likely result in name overlap and unreadable plots, currently not easy to solve}
+
+\item{pathway_seed}{integer, default 2022. Random seed set inside each
+parallel worker immediately before every \code{fgsea::fgsea()} call, so p-values
+and NES are reproducible between runs and do not depend on \code{workernum} or
+on the order in which workers pick up clusters.}
 }
 \value{
 The same list as \code{pathwayanalysis_crosscondition_module()}.

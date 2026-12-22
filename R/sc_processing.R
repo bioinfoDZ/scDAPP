@@ -511,6 +511,9 @@ autofilter <- function(
 #' @param clusters string, should match a column name of seuratobject metadata with clusters or other cell group annotations. default = 'seurat_clusters'
 #' @param autofilterres optional, output of `scDAPP::autofilter()` whether to return the the autofilter result with updated `autofilterres$cellstatus` taking into account doublet status
 #' @param num.cores integer, num.cores to use for `DoubletFinder::paramSweep`
+#' @param seed integer, default 2022. Random seed set before
+#'   `DoubletFinder::paramSweep()` and before `DoubletFinder::doubletFinder()`,
+#'   which both sample artificial doublets.
 #'
 #' @return if `autofilterres` is provided, it will return `autofilterres` with updated `autofilterres$cellstatus`, if not it will return a data.frame with doublet information and score.
 #' @export
@@ -521,7 +524,7 @@ autofilter <- function(
 #' goodcells <- af$cellstatus[af$cellstatus$filteredout == FALSE, "barcodes"]
 #' sobj <- sobj[, goodcells]
 #' }
-doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.cores, sct){
+doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.cores, sct, seed = 2022L){
 
   if( missing( clusters )) {clusters <- "seurat_clusters"}
   if( !(clusters %in% colnames(seuratobject@meta.data)) ) {stop('No clusters detected in Seurat object')}
@@ -531,7 +534,8 @@ doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.core
 
   message('Running DoubletFinder paramsweep (may take a while)')
 
-  #param sweep
+  #param sweep; artificial doublets are sampled at random
+  set.seed(seed)
   sweepres <- DoubletFinder::paramSweep(seu = seuratobject, PCs = 1:30, num.cores = num.cores, sct=sct)
 
   message('DF Parameter Sweep Completed')
@@ -574,6 +578,7 @@ doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.core
   #classify doublets
   message('Final DoubletFinder run:')
 
+  set.seed(seed)
   seuratobject <- suppressWarnings(DoubletFinder::doubletFinder(seu = seuratobject, PCs = 1:30, pN = 0.25, pK = maxscorepk, nExp = nexppoi, sct = sct))
 
   ddf <- data.frame(cells = rownames(seuratobject@meta.data),

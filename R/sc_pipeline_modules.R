@@ -4379,6 +4379,10 @@ pathway_comparison_figures <- function(pathway_results,
 #' @param workernum integer. number of CPUs. default = 1.
 #' @param outdir_int string, directory to save pathways to. Will create a sub-directory called "pathwayanalysis_crosscondition" and save inside of there.
 #' @param cp.font.size numeric. size of pathway name test in summary plots. larger than 5 will likely result in name overlap and unreadable plots, currently not easy to solve
+#' @param pathway_seed integer, default 2022. Random seed set inside each
+#'   parallel worker immediately before every `fgsea::fgsea()` call, so p-values
+#'   and NES are reproducible between runs and do not depend on `workernum` or
+#'   on the order in which workers pick up clusters.
 #'
 #' @return A list with `pathway_results`, a flat data.frame of significant
 #'   pathways (one row per pathway, cluster, category, and comparison).
@@ -4429,7 +4433,8 @@ pathwayanalysis_crosscondition_module <- function(de_results,
                                                   cp.font.size,
                                                   saving_algorithm = "qs2",
                                                   nthreads = 1L,
-                                                  legacy = FALSE
+                                                  legacy = FALSE,
+                                                  pathway_seed = 2022L
 ){
   
   
@@ -4535,7 +4540,7 @@ pathwayanalysis_crosscondition_module <- function(de_results,
       #pwayres_DE_across_conditions_per_cluster <- lapply(clusters, function(clust){
       pwayres_DE_across_conditions_per_cluster <- foreach(clust = clusters,
                                                           .packages = c('fgsea'),
-                                                          .export = c('de_sub', 'pathway_padj_thres', '.de_results_cluster_table'),
+                                                          .export = c('de_sub', 'pathway_padj_thres', '.de_results_cluster_table', 'pathway_seed'),
                                                           .noexport = c('pathways'),
                                                           .verbose = T) %dopar%
         {
@@ -4590,7 +4595,11 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           rm(res)
           
           ## run GSEA ##
-          # multilevel first; unbalanced pathways come back with NA NES
+          # multilevel first; unbalanced pathways come back with NA NES.
+          # Seed each fgsea call inside the worker: PSOCK workers do not inherit
+          # the main session's seed, and a per-worker seed would still depend on
+          # task scheduling and workernum.
+          set.seed(pathway_seed)
           gseares <- fgsea::fgsea(pathways=pwayl, stats=gl, nproc = 1)
           
           invisible(gc(full = T, reset = F, verbose = F))
@@ -4600,6 +4609,7 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           # redo only pathways whose NES is NA, with 1000 simple permutations
           na_ids <- gseares$pathway[is.na(gseares$NES)]
           if (length(na_ids)) {
+            set.seed(pathway_seed)
             redo <- fgsea::fgsea(
               pathways = pwayl[na_ids],
               stats = gl,
@@ -4865,7 +4875,8 @@ pathwayanalysis_crosscondition_legacy <- function(de_results,
                                                   outdir_int,
                                                   cp.font.size,
                                                   saving_algorithm = "qs2",
-                                                  nthreads = 1L) {
+                                                  nthreads = 1L,
+                                                  pathway_seed = 2022L) {
   cl <- match.call()
   cl[[1L]] <- quote(pathwayanalysis_crosscondition_module)
   cl$legacy <- TRUE
