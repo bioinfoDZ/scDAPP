@@ -77,10 +77,20 @@
   if (!is.null(cells)) {
     cells <- as.character(cells)
     if (!any(cells %in% colnames(obj)) && "Barcode" %in% colnames(obj@meta.data)) {
-      hit <- match(cells, as.character(obj$Barcode))
+      barcodes <- as.character(obj$Barcode)
+      hit <- match(cells, barcodes)
       if (anyNA(hit)) {
         stop(
           sum(is.na(hit)), " cells were not found in colnames or Barcode.",
+          call. = FALSE
+        )
+      }
+      # The same 10x barcode can occur in several samples.
+      shared <- unique(cells[cells %in% barcodes[duplicated(barcodes)]])
+      if (length(shared)) {
+        stop(
+          length(shared), " barcodes match more than one cell (for example ",
+          shared[1], "). Pass cell names from colnames(sobjint) instead.",
           call. = FALSE
         )
       }
@@ -177,30 +187,14 @@
   pcs
 }
 
+# Stability ids are cell names. Barcode can repeat across samples.
 .subset_obj_by_stability_ids <- function(obj, ids) {
   ids <- as.character(ids)
-  if ("Barcode" %in% colnames(obj@meta.data)) {
-    hit <- match(ids, as.character(obj@meta.data$Barcode))
-    if (anyNA(hit)) {
-      stop(
-        "Stability ids missing from Barcode: ", sum(is.na(hit)),
-        call. = FALSE
-      )
-    }
-    return(obj[, hit, drop = FALSE])
-  }
   missing <- setdiff(ids, colnames(obj))
   if (length(missing)) {
     stop("Stability ids missing from cell names.", call. = FALSE)
   }
   obj[, ids, drop = FALSE]
-}
-
-.subset_stability_barcodes <- function(obj) {
-  if ("Barcode" %in% colnames(obj@meta.data)) {
-    return(as.character(obj$Barcode))
-  }
-  colnames(obj)
 }
 
 .subset_reembed_prepare_pca <- function(obj, npcs) {
@@ -289,7 +283,7 @@
     run_umap = FALSE
   )
   data.frame(
-    barcode = .subset_stability_barcodes(clustered),
+    barcode = colnames(clustered),
     cluster = as.character(clustered@meta.data$reembed_tmp),
     stringsAsFactors = FALSE
   )
@@ -324,7 +318,7 @@
   set.seed(repi)
   tryCatch({
     obj <- read_scdapp_object(path_obj, nthreads = 1L)
-    sub_ids <- .stability_subsample_cells(obj@meta.data, "Code", propcells.perrep)
+    sub_ids <- .stability_seurat_bootstrap_cells(obj, "Code", propcells.perrep)
     obj <- .subset_obj_by_stability_ids(obj, sub_ids)
     obj <- .subset_reembed_prepare_pca(obj, max_pcs)
     backend <- .subset_reembed_backend(obj, saving_algorithm = saving_algorithm)
@@ -345,8 +339,7 @@
 }
 
 .subset_assign_cluster_labels <- function(obj, barcodes, clusters, cluster_name) {
-  ids <- .subset_stability_barcodes(obj)
-  lab <- clusters[match(ids, barcodes)]
+  lab <- clusters[match(colnames(obj), barcodes)]
   if (anyNA(lab)) {
     stop("Reference clustering is missing subset cells.", call. = FALSE)
   }
@@ -791,7 +784,9 @@
 #' @param comps Comparison table with \code{c0} and \code{c1}. See \code{normalize_comps()}.
 #' @param outdir Output directory for the subset run and HTML report.
 #' @param clusters Cluster ids to keep, matched to \code{cluster_column}.
-#' @param cells Cell names or \code{Barcode} values to keep. Do not pass with \code{clusters}.
+#' @param cells Cell names or \code{Barcode} values to keep. A \code{Barcode} found
+#'   in more than one cell is an error; pass cell names instead. Do not pass with
+#'   \code{clusters}.
 #' @param cluster_column Metadata column used to interpret \code{clusters}.
 #'   Default \code{"seurat_clusters"}.
 #' @param sample_column Sample id column on the object. Default \code{"Code"}.

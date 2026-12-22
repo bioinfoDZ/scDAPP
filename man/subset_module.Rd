@@ -48,7 +48,9 @@ are copied onto those names.}
 
 \item{clusters}{Cluster ids to keep, matched to \code{cluster_column}.}
 
-\item{cells}{Cell names or \code{Barcode} values to keep. Do not pass with \code{clusters}.}
+\item{cells}{Cell names or \code{Barcode} values to keep. A \code{Barcode} found
+in more than one cell is an error; pass cell names instead. Do not pass with
+\code{clusters}.}
 
 \item{cluster_column}{Metadata column used to interpret \code{clusters}.
 Default \code{"seurat_clusters"}.}
