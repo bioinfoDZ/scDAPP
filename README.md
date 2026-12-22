@@ -62,7 +62,7 @@ scDAPP::scRNAseq_pipeline_runner(
                # integration_method = 'RISC',  # or CCAIntegration, HarmonyIntegration, etc.
                # run_msigdb_celltype_ora = TRUE,  # requires clusterProfiler (default TRUE)
 
-               workernum = 1, # set to number of samples or less
+               workernum = 8, # set to number of samples or less; on HPC, match cpus-per-task
                input_seurat_obj = F
                )
 
@@ -114,13 +114,14 @@ Legacy `c1,c2` CSVs still work as of v2.0 (the old`c2` is renamed to `c0`).
 
 ### 2. Execute pipeline_runner.R from unix shell command line
 
-The pipeline will take a fair amount of time and memory. A run with 11 samples took around 24 hours and ran successfully with an allocation of 150GB of memory. It is recommended to use a powerful computer or server such as an HPC system.
+The pipeline will take a fair amount of time and memory. In our tests on 8 CPUs, a run with 6 samples (about 40,000 cells) took under an hour and peaked at about 70 GiB of memory. Runs with 47 samples (about 255,000 cells) took about 35 to 81 hours and peaked at about 270 to 600 GiB, depending on the integration method and whether the cluster-stability sweep was on. See [Memory and Time Allocation](Documentation/Usage.md#memory-and-time-allocation) for the full table. It is recommended to use a powerful computer or server such as an HPC system.
 
 Below is an example SLURM HPC submission script. Note fields you may want to edit related to cores, time and memory requests of the job. See the [usage instructions](Documentation/Usage.md) for resource requirement estimation for cores, memory, and time.
 
 - `cpus-per-task`: number of cores for parallelization. Set this equal to `workernum` in the pipeline_runner.R file.
 - `t`: the time you are requesting for the job.
 - `mem`: how much RAM the job should be given.
+- The `mem` and `t` values in this example suit a small run (about 6 samples, no stability sweep). For larger runs, set them from the [table of test runs](Documentation/Usage.md#memory-and-time-allocation).
 - `p`: the name of the SLURM partition you are submitting to. This will vary based on your HPC - see your HPC's guides or ask the admins for advice for how to pick this, based on the requested resources above.
 
 ```
@@ -129,7 +130,7 @@ Below is an example SLURM HPC submission script. Note fields you may want to edi
 #SBATCH --job-name=scDAPP
 #SBATCH -N 1
 #SBATCH --tasks-per-node=1
-#SBATCH --cpus-per-task=1
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=100gb
 #SBATCH -t 48:00:00
 #SBATCH -o /path/to/job/report/%x-%A_%a.out

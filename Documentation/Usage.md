@@ -130,7 +130,7 @@ scDAPP::scRNAseq_pipeline_runner(
                # integration_method = 'RISC',  # or CCAIntegration, HarmonyIntegration, etc.
                # run_msigdb_celltype_ora = TRUE,  # requires clusterProfiler (default TRUE)
 
-               workernum = 1, # set to number of samples or less
+               workernum = 8, # set to number of samples or less; on HPC, match cpus-per-task
                input_seurat_obj = F
                )
 
@@ -155,10 +155,11 @@ On HPC, it can work by submitting a job, which runs the R script “pipeline_run
 
 Below is an example SLURM HPC submission script.
 
-Note fields you may want to edit related to cores, time and memory requests of the job. See the bottom of this page for resource requirement estimation for cores, memory, and time.
+Note fields you may want to edit related to cores, time and memory requests of the job. See [Computing Resource Allocation](#computing-resource-allocation) for resource requirement estimation for cores, memory, and time.
 - `cpus-per-task`: number of cores for parallelization. Set this equal to `workernum` in the pipeline_runner.R file.
 - `t`: the time you are requesting for the job.
 - `mem`: how much RAM the job should be given.
+- The `mem` and `t` values in this example suit a small run (about 6 samples, no stability sweep). For larger runs, set them from the [table of test runs](#memory-and-time-allocation).
 - `p`: the name of the SLURM partition you are submitting to. This will vary based on your HPC. See your HPC's guides or ask the admins for advice for how to pick this, based on the requested resources above.
 
 ```
@@ -167,7 +168,7 @@ Note fields you may want to edit related to cores, time and memory requests of t
 #SBATCH --job-name=scDAPP
 #SBATCH -N 1
 #SBATCH --tasks-per-node=1
-#SBATCH --cpus-per-task=1
+#SBATCH --cpus-per-task=8
 #SBATCH --mem=100gb
 #SBATCH -t 48:00:00
 #SBATCH -o /path/to/job/report/%x-%A_%a.out
@@ -248,6 +249,10 @@ scDAPP v2.0 allows you to select from a suite of intergration methods: `RISC` is
 - **No eigen adjustment.** With its default `adjust = TRUE`, RISC builds `pcs - ceiling(pcs / 10)` components when `pcs` is above 10 (15 → 13, 50 → 45), while scDAPP clusters and runs UMAP on `pcs` columns. The extra columns carry no signal: they are arbitrary directions with zero singular value, and they change when the random seed changes. `RISC_Fast` builds exactly `pcs` components and uses all of them.
 
 At 10 PCs or fewer, `RISC_Fast` gives the same embedding and clusters as `RISC`. Above 10 PCs the embedding is wider by `ceiling(pcs / 10)` real components and has no noise columns, so clusters and stability scores differ from `RISC` runs. Do not mix `RISC` and `RISC_Fast` results, or resume one from the other's `RawOuts/`.
+
+We compared the two methods at `pcs_int = 10` and `res_int = 0.5` on 6 samples (40,610 cells, one comparison), running each method twice. The embedding matched up to the sign of each component (largest difference after flipping signs: 1.9e-15), and every cell had the same 10 nearest neighbours. Clusters were identical (17 in both, ARI = 1), the `Integrated_RISC` assay and cluster markers matched to within about 1e-13, and the pseudobulk DE, Milo and propeller output files were byte-identical. The integrated UMAP was the one visible difference: the median cell moved 0.31 units on a layout about 25 units wide. UMAP amplifies the tiny numerical differences between the two embeddings, and nothing downstream reads the UMAP. Each method's own rerun gave a bit-identical UMAP. `RISC_Fast` also stores only `pcs` columns in the `pca` reduction, where `RISC` stores 50. No step reads past column `pcs_int`.
+
+In that test, `RISC_Fast` finished in 33 minutes and `RISC` in 43 minutes. The integration step took 6.5 versus 16.6 minutes, and peak memory was about the same. The difference grows with the stability sweep: see [Memory and Time Allocation](#memory-and-time-allocation).
 
 For `HarmonyIntegration`, `CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, and `RPCAIntegration_SCT`, integration uses Seurat v5 `IntegrateLayers` on a merged object (no RISC reference sample). Batch-corrected signal is stored in **reductions**, not a merged `integrated` expression assay; see [Integration assays and reductions](#integration-assays-and-reductions). **Read [Integration runtime expectations](#integration-runtime-expectations) before choosing RPCA methods** — they can be extremely slow compared to CCA or Harmony.
 
@@ -422,18 +427,40 @@ Parallelization is across samples for QC, per-sample SCT/PCA, and per-sample clu
 
 ### Memory and Time Allocation
 
-Memory usage can be high. One run with 24 non-hashed samples (~240,000 cells) parallelized across 10 CPUs took ~16 hours and ~150 GB of memory.
+Run time and memory grow with the number of cells and comparisons, and most of all with the cluster-stability sweep (`pcs_int` or `res_int = "auto"`). These are from our test runs on an HPC cluster with 8 CPUs (`workernum = 8`), pseudobulk DE and Milo. Peak memory is the highest total memory use the cluster recorded for the job. Your numbers may differ with your data, nodes and SLURM configuration, so leave some headroom above these peaks.
 
-Ask for this on SLURM-based HPC schedulers:
+| Samples (cells) | Comparisons | `integration_method` | Stability sweep | Run time | Memory requested | Peak memory |
+|---|---|---|---|---|---|---|
+| 6 (40,610) | 1 | `RISC` | no | 43 min | 160G | about 70 GiB |
+| 6 (40,610) | 1 | `RISC_Fast` | no | 33 min | 160G | about 70 GiB |
+| 47 (255,334) | 31 | `RISC_Fast` | yes | 73 h | 750G | 286 GiB |
+| 47 (255,334) | 31 | `HarmonyIntegration` | yes | 74–81 h | 1000G | 511–595 GiB* |
+| 47 (255,334) | 31 | `RISC` | no | about 35 h† | 500G | 269 GiB |
+| 47 (255,334) | 31 | `RISC` | yes | did not finish (estimated 5 weeks) | 1000G | 341 GiB before it was stopped |
+
+All runs except the last one finished successfully with the memory requested.
+
+\* Measured before a fix that lowered memory use in pathway analysis, so current versions probably need less.
+
+† Added up from two attempts, the second of which resumed from the first one's saved integration.
+
+An earlier scDAPP version ran 24 samples (about 240,000 cells) on 10 CPUs in about 16 hours with about 150 GB of memory.
+
+For RISC with the stability sweep on more than a handful of samples, use `RISC_Fast`.
+
+Ask for memory like this on SLURM-based HPC schedulers:
 ```
-#SBATCH --mem=150gb
+#SBATCH --mem=400gb
 ```
 
-Equivalent Sun Grid Engine / qsub command, need to divide total desired memory in GB (150) by number of CPUS.
-For 150GB over 10 CPUs, ask for 15GB for each CPU.
+The equivalent Sun Grid Engine / qsub request divides the total memory by the number of CPUs. For 400 GB over 8 CPUs, ask for 50 GB per CPU:
 ```
-#$ -l h_vmem=15g
+#$ -l h_vmem=50g
 ```
+
+### Reproducibility
+
+The pipeline sets a random seed (2022) at the start of the run. Steps that run in parallel worker processes set their own seed inside each worker, because a worker does not inherit the main session's seed. This covers RISC reference selection, the stability bootstrap, DoubletFinder (`doubletfinderwrapper(seed = 2022)`) and pathway GSEA (`pathwayanalysis_crosscondition_module(pathway_seed = 2022)`). The GSEA seed is set before each `fgsea()` call, so pathway results do not depend on `workernum`. In a test where each integration method ran twice on the same inputs, every output except pathway GSEA was already identical between reruns before the GSEA seed was added. Different package versions can still change results: two Harmony runs with the same settings gave 7 clusters under Seurat 5.5.1 and 8 under Seurat 6.0.1.
 
 
 <br />
