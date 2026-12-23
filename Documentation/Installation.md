@@ -154,6 +154,26 @@ devtools::install_github("bioinfoDZ/scDAPP", dependencies = TRUE)
 <br />
 
 
+# Paired samples with Milo
+
+`run_MILO = TRUE` with paired samples, meaning a formula with `(1|Patient)`, needs a version of [miloR](https://github.com/MarioniLab/miloR) with a fix from 15 December 2026. As of 23 December 2026 it is only on GitHub, not in Bioconductor or conda. Install it from within R:
+
+```
+remotes::install_github("MarioniLab/miloR@350cb64")
+```
+
+This prints `TRUE` if you have the fix:
+
+```
+"dispersion.method" %in% names(formals(miloR::fitGLMM))
+```
+
+Milo without pairing works with any version.
+
+<br />
+<br />
+
+
 # Development branch
 
 The [`dev`](https://github.com/bioinfoDZ/scDAPP/tree/dev) branch carries new features and bug fixes. Install from GitHub:

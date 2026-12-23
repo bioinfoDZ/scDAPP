@@ -7,14 +7,18 @@ For all changes, please update changelog and use Year-Month-Day
 
 #### Comparative analysis v2
 
-- Pseudobulk DE now supports more complex contrasts, ie adjusting for confounders, studying interactions, or handling paired designs: `EdgeR`, `EdgeR-LRT`, `EdgeR-QLF`, `DESeq2`, `DESeq2-LRT`, and `Dream` (`(1|Patient)`); EdgeR-style vs DESeq2-style contrasts; blank contrast defaults to Condition c1 vs c0; early preflight (comps/design and integration packages) and soft-skip for sparse clusters.
-- Cross-condition API: `comps` uses `c0`/`c1` (legacy `c2` → `c0`) with optional `formula`, `contrast`, and `label`; DE / compositional / pathway / ORA modules return flat tables.
-- Propeller compositional analysis follows the same formulas/contrasts (covariates, interactions, blocked pairing).
+- Pseudobulk DE now supports more complex designs: adjusting for covariates, interactions, averages over groups, and paired samples. `DE_test` is `EdgeR-LRT` (default), `EdgeR-QLF`, `DESeq2`, or `Dream` for pairing with `(1|Patient)`.
+- `comps` has `c0` (reference) and `c1` (test), or a `contrast` written with group names, such as `(Drug_KO - Vehicle_KO) - (Drug_WT - Vehicle_WT)`. The same contrast works for every pseudobulk test, propeller and Milo. `formula` does not need to contain Condition. Legacy `c2` is renamed to `c0`.
+- `sample_metadata` and `comps` can be data frames. Factor levels set the baselines and the order of groups in plots. Every `sample_metadata` column is added to the integrated Seurat object.
+- `preflight_comparisons()` checks both tables in seconds and prints what each row tests. The pipeline runs it first.
+- Plots, percentages and mean proportions show the samples that are compared. Each group has one color in the whole report. Comparisons that are not between two groups are labelled Up and Down.
+- **Removed:** `DE_test = "EdgeR"` (use `EdgeR-LRT` or `EdgeR-QLF`) and `"DESeq2-LRT"` (use `DESeq2`, `EdgeR-LRT` or `EdgeR-QLF`). The exact test only fits two groups without covariates. The DESeq2 likelihood ratio test gives every pair the same p-values when there are three or more groups.
+- DE / compositional / pathway / ORA modules return flat tables. Clusters that lack a group keep the comparisons they can still answer.
 - DE now performs joint normalization and gene dispersion estimation of all samples (instead of just per-A vs B comparison)
 - New comparative designs cookbook ([Comparative_Designs.md](Comparative_Designs.md)) and Usage updates.
 - DE visalization for every design, including plain `~ Condition`: one pseudobulk heatmap per cluster (columns are samples, annotations are the formula variables), and a second heatmap only when that cluster has more than 50 significant genes.
 - Pathway report: one summary dot plot with positive and negative NES together, plus a leading-edge mean heatmap per cluster using the same sample annotations. `pathwayanalysis_crosscondition_legacy()` keeps the previous up/down plots.
-- Optional Milo neighbourhood differential abundance (`run_MILO`, `milo_k`, `milo_k_max`). Saved under `multisample_integration/differential_abundance_Milo/`. The report shows the top 20 significant neighbourhoods. Paired formulas use Milo's mixed model with `force = TRUE`, and drop `(1|var)` with a warning if that fit fails or the contrast is not the last fixed coefficient.
+- Optional Milo neighbourhood differential abundance (`run_MILO`, `milo_k`, `milo_k_max`). Saved under `multisample_integration/differential_abundance_Milo/`. The report shows the top 20 significant neighbourhoods. Paired formulas use Milo's mixed model for every contrast, which needs a miloR version with a fix from December 2026 (see [Installation.md](Installation.md#paired-samples-with-milo)).
 
 #### Integration methods and stability selection v2
 

@@ -51,7 +51,7 @@ Additionally, as of v1.3.1 (released mid May 2025), you can now pre-compute QC-r
 
 ### 2. `sample_metadata`: sample information
 
-The parameter `sample_metadata` is a path to a .csv file that looks like this:
+The parameter `sample_metadata` is a path to a .csv file, or a data frame, that looks like this:
 
 ```
 Sample,Condition,Code
@@ -71,9 +71,19 @@ The **Condition** column denotes which experimental or biological "conditions" o
 
 The **Code** column is optional and can be used to give nicknames to samples if the sample names are ugly. If not provided, "Code" will be set to "Sample_Condition", ie SampleXYZ1_Control in the example above.
 
-The order of the sample rows in this file will determine the plotting order of samples and condition levels in the report.
+You can add other biological or technical variables as columns, such as `Batch`, `Genotype`, `Patient` or `Age`, and use them in comparisons (see `comps` below). Every column is also added to the integrated Seurat object.
 
-As of v2.0.0, you can also pass other biological or technical variables as additional columns, in order to account for these in comparative analysis, as defined by the comps file.
+**The order of groups matters.** The first group in each column is its baseline, and the order is used in plots and colors.
+
+- In a .csv file, groups are ordered by first appearance, so put control samples in the first rows. The rows also set the order of samples in plots.
+- In a data frame, factor levels are used. This is the way to set the order yourself:
+
+```
+sample_metadata <- read.csv('path/to/sample_metadata.csv')
+sample_metadata$Condition <- factor(sample_metadata$Condition, levels = c('Control', 'KO1', 'KO2'))
+```
+
+Columns with numbers, such as `Age`, are fitted as a straight-line trend. `Condition`, and columns used for pairing, are always treated as groups.
 
 
 
@@ -82,7 +92,7 @@ As of v2.0.0, you can also pass other biological or technical variables as addit
 
 ### 3. `comps`: tell the pipeline which cross-condition comparisons to perform
 
-The parameter `comps` leads to a .csv file that looks like this:
+The parameter `comps` is a path to a .csv file, or a data frame. It is required. Minimally, it looks like this:
 
 ```
 c0,c1
@@ -90,13 +100,25 @@ Control,KO1
 Control,KO2
 KO1,KO2
 ```
-This is used to tell the pipeline which conditions to compare. Each row sets up a comparison with **c1** (test, positive LogFC) vs **c0** (reference, negative LogFC). Positive logFC means higher expression or cell-type proportion in c1. (Legacy, pre-v2 files with `c1,c2` still work with `c2` renamed to `c0`.)
+Each row compares **c1** (test) with **c0** (reference). A positive logFC means higher expression, or a higher cell-type proportion, in c1. (Files from before v2, with columns `c1,c2`, still work. `c2` is renamed to `c0`.)
 
-Optional columns: `formula` (default `~ Condition`), `contrast`, `label`. 
+Optional columns:
 
-`contrast` grammar depends on `DE_test`: EdgeR / EdgeR-LRT / EdgeR-QLF / Dream use design-coefficient expressions (e.g. `ConditionKO - ConditionControl` or `ConditionA:BatchB`); DESeq2 / DESeq2-LRT use `Factor;num;denom` or `name=ResultsName`. Blank contrast auto-fills for the active style.
+- `formula`: the model. Default `~ Condition`. Use it to adjust for batch or age, to study interactions, or to pair samples.
+- `contrast`: what to compare, written with group names, such as `KO1 - Control` or `(KO1 + KO2)/2 - Control`. Use it instead of `c0` and `c1`. It works the same way for every `DE_test`.
+- `label`: names the outputs. Comparisons of two groups are named automatically.
 
-For worked examples of comparative designs (Wilcox, pseudobulk EdgeR/DESeq2, multi-condition, covariates, interactions, and Dream pairing), see [Comparative_Designs.md](Comparative_Designs.md).
+To check both tables and see what each row tests, before starting a long run:
+
+```
+scDAPP::preflight_comparisons(
+  sample_metadata = 'path/to/sample_metadata.csv',
+  comps = 'path/to/comps.csv',
+  Pseudobulk_mode = TRUE
+)
+```
+
+For worked examples (batch, interactions, pairing, averages, time courses), see [Comparative_Designs.md](Comparative_Designs.md).
 
 
 
@@ -309,8 +331,8 @@ These parameters are required to run the pipeline and tell it where the data is 
 
 - `datadir` string, path to folder containing Cellranger output folders for each sample
 - `outdir` string, path to output folder, will be created if doesn't already exist
-- `sample_metadata` string, path to a .csv file containing at least two columns: "Sample", matching exactly the sample names in `datadir`, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.
-- `comps` string, path to a .csv file with columns **c0** (reference) and **c1** (test), and optional `formula`, `contrast`, `label`. Legacy `c2` is accepted as alias for `c0`. Multiple comparisons are supported.
+- `sample_metadata` data frame, or path to a .csv file, containing at least two columns: "Sample", matching exactly the sample names in `datadir`, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.
+- `comps` data frame, or path to a .csv file, with one comparison per row: **c0** (reference) and **c1** (test), or a `contrast`. Optional `formula` and `label`. Legacy `c2` is accepted as alias for `c0`.
 - `input_seurat_obj` T/F. If true, will read in Seurat object .rds or .qs2 from `datadir` with names matching the sample column of `sample_metadata`. Ie, if datadir contains objects called "Sample1.rds", "Sample2.rds", and psuedobulk_metadata has "Sample1" in the Sample column, only Sample1.rds will be read in. Useful for data with some pre-filtering, preprocessing or hashed data input.
 
 
@@ -327,7 +349,7 @@ These parameters allow for control of sophisticated analysis methods.
 - `risc_reference` - string; RISC reference (RISC integration only). Default `"autoV2"` (product of InPlot cluster × Stv / mean KS, after a KS veto). `"auto"` / `"autoV1"` is the legacy heuristic. A `Code` or `Sample` name forces that reference for the stability sweep and the final integration.
 
 - `Pseudobulk_mode` - T/F. Sets the cross-conditional analysis mode: TRUE is replicate-aware, FALSE is non-replicate aware.
-- `DE_test` - string, default is 'EdgeR-LRT' when Pseudobulk_mode is set to True, or 'wilcox' when Pseudobulk_mode is False. For pseudobulk can be "DESeq2", "DESeq2-LRT", "EdgeR", "EdgeR-LRT", "EdgeR-QLF", or "Dream" (paired mixed models via `variancePartition`; requires `(1|var)` in `comps$formula`). `EdgeR-QLF` uses the same comps/contrasts as `EdgeR-LRT` (quasi-likelihood F-test; see [Comparative_Designs.md](Comparative_Designs.md) §2). For single-cell mode, most of the tests supported by the "test.use" argument in the FindMarkers function in Seurat; see `?Seurat::FindMarkers` for more. Note the Seurat "roc" test is not included, and some additional packages like DESeq2 or variancePartition may require installation.
+- `DE_test` - string, default is 'EdgeR-LRT' when Pseudobulk_mode is set to True, or 'wilcox' when Pseudobulk_mode is False. For pseudobulk can be "EdgeR-LRT", "EdgeR-QLF", "DESeq2", or "Dream" (paired mixed models via `variancePartition`; requires `(1|var)` in `comps$formula`). `EdgeR-QLF` uses the same comps/contrasts as `EdgeR-LRT` (quasi-likelihood F-test; see [Comparative_Designs.md](Comparative_Designs.md) §2). For single-cell mode, most of the tests supported by the "test.use" argument in the FindMarkers function in Seurat; see `?Seurat::FindMarkers` for more. Note the Seurat "roc" test is not included, and some additional packages like DESeq2 or variancePartition may require installation.
 
 
 - `species` string, for example 'Homo sapiens' or 'Mus musculus', default = 'Homo sapiens'; this is for pathway analysis and marker-based cell annotation. Supported species for ortholog mapping are listed in `msigdbr::msigdbr_species()`. If your study organism is not listed, you may still run the pipeline using the closest available species for pathway gene symbols, but interpret pathway results accordingly.
@@ -341,7 +363,7 @@ These parameters allow for control of sophisticated analysis methods.
 - `run_ORA` - T/F, default is F. Whether to run OverRepresentation Analysis (ORA) using fisher exact tests as implemented in `clusterProfiler::enricher()`. clusterProfiler must be installed for this. Will save table outputs.
 
 
-- `run_MILO` - T/F, default FALSE. When TRUE and `Pseudobulk_mode` is TRUE, run neighborhood differential abundance with [Milo](https://github.com/MarioniLab/miloR) after the cluster compositional section. Requires Bioconductor `miloR` (`BiocManager::install("miloR")`). The graph is built on the integrated clustering embedding. Each `comps` row is one contrast, using the same formula and contrast grammar as pseudobulk DE. Results and plots are saved under `multisample_integration/differential_abundance_Milo/`. The HTML report prints the size histogram, and for each comparison a beeswarm, a UMAP neighborhood graph, an MA plot, the top 20 neighborhoods with SpatialFDR below `milo_spatial_fdr`, a per-cluster count of all significant neighborhoods, and an alluvial plot plus two-way heatmap for those top 20 only. When `Pseudobulk_mode` is FALSE the section says Milo was skipped, because the test needs replicate samples.
+- `run_MILO` - T/F, default FALSE. When TRUE and `Pseudobulk_mode` is TRUE, run neighborhood differential abundance with [Milo](https://github.com/MarioniLab/miloR) after the cluster compositional section. Requires Bioconductor `miloR` (`BiocManager::install("miloR")`). The graph is built on the integrated clustering embedding. Each `comps` row is one contrast, using the same formula and contrast as pseudobulk DE. Log fold changes are log2. Formulas with `(1|Patient)` need a miloR version with a fix from December 2026: see [Installation.md](Installation.md#paired-samples-with-milo). Results and plots are saved under `multisample_integration/differential_abundance_Milo/`. The HTML report prints the size histogram, and for each comparison a beeswarm, a UMAP neighborhood graph, an MA plot, the top 20 neighborhoods with SpatialFDR below `milo_spatial_fdr`, a per-cluster count of all significant neighborhoods, and an alluvial plot plus two-way heatmap for those top 20 only. When `Pseudobulk_mode` is FALSE the section says Milo was skipped, because the test needs replicate samples.
 - `milo_k` - `"auto"` (default) or a positive integer. `"auto"` sets k to `min(5 * n_samples, milo_k_max, n_cells - 1)`. That 5-per-sample rule is the Milo maintainer's neighborhood-size guideline. k is not shrunk to the smallest sample.
 - `milo_k_max` - positive integer, default 100. Used only when `milo_k` is `"auto"`. If 5 times the sample count is larger, k is capped and the report says so. Pass an integer `milo_k` to go higher. Milo does not treat 50 as a maximum.
 - `milo_spatial_fdr` - numeric, default 0.1. Neighborhoods with SpatialFDR below this cutoff are reported as significant. SpatialFDR is a false-discovery rate that gives less weight to neighborhoods that share cells.
@@ -389,7 +411,7 @@ Please note, as of v1.3.0 (after ~Jan 3 2025), it is now possible to pre-calcula
 
 - `crossconditionDE_padj_thres` numeric; adjusted p value threshold for DEG counting and ORA gene sets; default 0.1 if `Pseudobulk_mode` is T, 0.05 if F (see `crosscondition_de_threshold_defaults()`).
 - `crossconditionDE_lfc_thres` numeric; absolute LFC threshold for DEG counting and ORA; default 0 if pseudobulk, 0.25 if Wilcox.
-- `crossconditionDE_min.pct` numeric; minimum expression fraction for DEG counting and ORA (`pct.1` if upregulated, `pct.2` if downregulated); default 0.1 if pseudobulk, 0 if Wilcox. Pass `NULL` to use mode defaults.
+- `crossconditionDE_min.pct` numeric; minimum fraction of cells that express a gene, for DEG counting and ORA. It is checked in the group where the gene is higher (`pct.1` if upregulated, `pct.2` if downregulated). Comparisons that are not between two groups, such as interactions, use `pct.max`: the gene must pass in at least one of the groups that are compared. Default 0.1 if pseudobulk, 0 if Wilcox. Pass `NULL` to use mode defaults.
 - DEG thresholds are applied consistently via `count_crosscondition_degs()` and `filter_significant_de_results()` in the DE module, HTML report, and ORA.
 
 

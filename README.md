@@ -105,11 +105,11 @@ Control,KO2
 KO1,KO2
 ```
 
-Optional columns: `formula` (e.g. `~ Condition + Batch`), `contrast`, `label`.
+Optional columns: `formula` (e.g. `~ Condition + Batch`), `contrast` (e.g. `(KO1 + KO2)/2 - Control`, instead of `c0` and `c1`), `label`.
 
 In v2.0.0, we added the ability to model more sophisticated experimental designs, such as adjusting for confounders, studying interactions, and accounting for repeated sampling from patients. Please see the [Comparative Cookbook](Documentation/Comparative_Designs.md) for details.
 
-Legacy `c1,c2` CSVs still work as of v2.0 (the old`c2` is renamed to `c0`).
+Legacy `c1,c2` CSVs still work as of v2.0 (the old`c2` is renamed to `c0`). Both tables can also be passed as R data frames.
 
 
 ### 2. Execute pipeline_runner.R from unix shell command line
