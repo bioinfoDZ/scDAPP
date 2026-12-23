@@ -23,5 +23,6 @@ for (f in both) {
   if (length(what)) notes[[f]] <- paste(what, collapse = " | ") else same <- same + 1L
 }
 cat("\nidentical files:", same, "\n")
+if (!length(notes)) quit(status = 0)
 grouped <- split(names(notes), paste(sub("/(GO_|CP_|TFT_|HALLMARK).*", "/...", dirname(names(notes))), basename(names(notes)) |> sub(pattern = "_cluster_[0-9]+", replacement = "_cluster_N"), unlist(notes), sep = "\n     "))
 for (g in names(grouped)) cat("\n", length(grouped[[g]]), "file(s):", g, "\n")
