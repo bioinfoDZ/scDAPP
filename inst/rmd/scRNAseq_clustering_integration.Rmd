@@ -5724,6 +5724,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
     mdclust <- md[md$seurat_clusters == cluster_noprefix & md$Code %in% view$samples$Code, , drop = FALSE]
     mdclust$Group <- view$samples$group[match(mdclust$Code, view$samples$Code)]
     mdclust <- mdclust[order(mdclust$Group), , drop = FALSE]
+    if (!view$two_sided) mdclust <- mdclust[scDAPP:::.cells_to_draw(mdclust$Group), , drop = FALSE]
     clustcells <- rownames(mdclust)
     clustcells <- clustcells[clustcells %in% colnames(assay_mat)]
     mdclust <- mdclust[clustcells, , drop = FALSE]
@@ -6235,7 +6236,8 @@ To ensure the differential expression results are robust, it is helpful to inspe
         '
 ##### Differentially Expressed Gene Heatmap for all cells in this cluster
 
-Here, we plot all significant DEGs for all cells of this cluster in the samples that are compared. ',
+Here, we plot all significant DEGs for the cells of this cluster in the samples that are compared. ',
+        if (!row$view$two_sided) 'In large clusters, evenly spaced cells from each group are drawn. ',
         direction_text,
         '
 

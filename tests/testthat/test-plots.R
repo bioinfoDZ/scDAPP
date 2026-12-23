@@ -56,3 +56,10 @@ test_that("the report says what positive and negative mean", {
   expect_match(say[["interaction"]], "not one group against another.*`` TreatmentDrug:GenotypeKO `` is above zero")
   expect_match(say[["age"]], "trend.*goes up with Age")
 })
+
+test_that("large heatmaps draw evenly spaced cells of every group and sample", {
+  group <- factor(rep(c("a", "b", "c"), c(5000, 30, 900)), levels = c("a", "b", "c", "unused")); pick <- scDAPP:::.cells_to_draw(group)
+  expect_equal(as.integer(table(group[pick])), c(667, 30, 667, 0)); expect_false(is.unsorted(pick)); expect_false(anyDuplicated(pick) > 0)
+  sample <- rep(1:10, each = 500); expect_setequal(sample[pick[pick <= 5000]], 1:10)
+  expect_equal(scDAPP:::.cells_to_draw(group[4990:5030]), 1:41)
+})

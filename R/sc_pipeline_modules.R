@@ -116,17 +116,6 @@
   BiocParallel::SnowParam(workers = workernum)
 }
 
-# Sample table for a model. Levels that were supplied are kept.
-.prepare_pseudobulk_coldata <- function(sample_metadata, design_formula) {
-  md <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
-  vars <- all.vars(design_formula)
-  miss <- setdiff(vars, colnames(md))
-  if (length(miss)) {
-    stop("sample_metadata missing design variables: ", paste(miss, collapse = ", "), call. = FALSE)
-  }
-  .set_metadata_levels(md, .formula_random_effect_vars(design_formula))
-}
-
 # TRUE when fixed design is only ~ Condition (simple propeller).
 .is_simple_condition_design <- function(design_formula) {
   fixed <- .fixed_effects_formula(design_formula)

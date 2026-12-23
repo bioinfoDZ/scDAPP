@@ -21,7 +21,6 @@ test_that("numbers stay numbers, except Condition and (1|...) columns", {
   expect_type(plain$Age, "double"); expect_type(plain$Patient, "double")
   paired <- read_md(md, scDAPP:::.comps_random_effects(data.frame(formula = c(NA, "~ Condition + (1|Patient)"))))
   expect_equal(levels(paired$Patient), c("3", "1"))
-  expect_equal(levels(scDAPP:::.prepare_pseudobulk_coldata(plain, ~ Condition + (1 | Patient))$Patient), c("3", "1"))
 })
 
 test_that("blank cells are missing values, and spaces around a name do not make a new group", {
