@@ -2,7 +2,7 @@
 .Rhistory
 .RData
 .Ruserdata
-tests/
+tests/private/
 Documentation/Testing.md
 inst/scripts/
 .lintr
