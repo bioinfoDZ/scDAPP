@@ -844,11 +844,6 @@ subset_module <- function(
       call. = FALSE
     )
   }
-  if (is.null(run_milo)) run_milo <- isTRUE(Pseudobulk_mode)
-  if (isTRUE(run_milo) && !isTRUE(Pseudobulk_mode)) {
-    warning("Milo is skipped when Pseudobulk_mode is FALSE.", call. = FALSE)
-    run_milo <- FALSE
-  }
 
   sample_metadata <- .subset_standardize_sample_metadata(
     sample_metadata, sample_column, condition_column
@@ -868,6 +863,7 @@ subset_module <- function(
   obj <- filtered$obj
   sample_metadata <- filtered$sample_metadata
   comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
+  run_milo <- .decide_milo(run_milo, comps, sample_metadata, Pseudobulk_mode)
   if (verbose) {
     message(
       "Subset: ", ncol(obj), " cells, ",
@@ -1057,6 +1053,7 @@ subset_module <- function(
       pseudobulk = isTRUE(Pseudobulk_mode),
       selected_params_i = selected_params_i,
       dimplots = dimplots,
+      comparisons = .comparison_table(.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))),
       stability = stability,
       label_transfer = label_transfer,
       composition = composition,

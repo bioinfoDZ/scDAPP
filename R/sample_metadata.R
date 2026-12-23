@@ -53,10 +53,8 @@
 # A factor Code also sets the order of the samples.
 .set_metadata_levels <- function(sample_metadata, categorical = character()) {
   md <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
-  if (is.factor(md$Code)) {
-    md <- md[order(md$Code), , drop = FALSE]
-    rownames(md) <- NULL
-  }
+  # Sorted at the end, so that first appearance means the table as it was given
+  sample_order <- if (is.factor(md$Code)) order(md$Code)
   for (v in names(md)) {
     x <- md[[v]]
     if (is.numeric(x) && !v %in% c("Sample", "Code", "Condition", categorical)) next
@@ -65,9 +63,13 @@
     if (v %in% c("Sample", "Code")) {
       md[[v]] <- text
     } else {
-      order <- if (is.factor(x)) unique(trimws(levels(x))) else unique(text)
-      md[[v]] <- factor(text, levels = order[order %in% text])
+      groups <- if (is.factor(x)) unique(trimws(levels(x))) else unique(text)
+      md[[v]] <- factor(text, levels = groups[groups %in% text])
     }
+  }
+  if (!is.null(sample_order)) {
+    md <- md[sample_order, , drop = FALSE]
+    rownames(md) <- NULL
   }
   md
 }

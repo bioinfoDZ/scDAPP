@@ -7,14 +7,15 @@
 plot_crosscondition_deg_dotplot(
   sobj,
   genes,
-  sample_codes,
+  sample_codes = NULL,
   c0,
   c1,
   assay,
   slot = "data",
   title = NULL,
   cluster_id = NULL,
-  sample_metadata = NULL
+  sample_metadata = NULL,
+  samples = NULL
 )
 }
 \arguments{
@@ -24,9 +25,9 @@ plot_crosscondition_deg_dotplot(
 
 \item{sample_codes}{sample \code{Code} values to include (typically from the comparison).}
 
-\item{c0}{reference condition label.}
+\item{c0}{name of the group with negative logFC, or \code{"Down"}.}
 
-\item{c1}{test condition label.}
+\item{c1}{name of the group with positive logFC, or \code{"Up"}.}
 
 \item{assay}{assay name for expression.}
 
@@ -37,6 +38,10 @@ plot_crosscondition_deg_dotplot(
 \item{cluster_id}{optional cluster id (without \code{cluster_} prefix); \code{NULL} uses all cells in the comparison.}
 
 \item{sample_metadata}{optional metadata with \code{Code} and \code{Condition} for sample ordering.}
+
+\item{samples}{optional data.frame with the \code{Code} of each sample to show, in
+plotting order. Use it when the comparison is not between two groups of
+Condition. It replaces \code{sample_codes} and \code{sample_metadata}.}
 }
 \value{
 A \code{ggplot} object, or \code{NULL} if nothing to plot.

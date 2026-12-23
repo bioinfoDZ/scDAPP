@@ -307,8 +307,8 @@ filter_significant_de_results <- function(df, padj_thres, lfc_thres, min_pct) {
 #' @param padj_thres adjusted P value threshold.
 #' @param lfc_thres absolute logFC threshold.
 #' @param min_pct minimum expression fraction threshold.
-#' @param c0 reference condition label (column for genes higher in \code{c0}, negative LFC).
-#' @param c1 test condition label (column for genes higher in \code{c1}, positive LFC).
+#' @param c0 name of the column for genes with negative LFC: the reference group, or \code{"Down"}.
+#' @param c1 name of the column for genes with positive LFC: the test group, or \code{"Up"}.
 #' @return Matrix with rownames = cluster names and columns \code{c0}, \code{c1} (counts).
 #' @export
 count_crosscondition_degs <- function(de_by_cluster,
@@ -380,8 +380,8 @@ count_crosscondition_degs <- function(de_by_cluster,
 #'
 #' @param numdegs matrix from \code{count_crosscondition_degs()} or a data.frame
 #'   with a cluster column and two count columns for \code{c0} and \code{c1}.
-#' @param c0 reference condition label.
-#' @param c1 test condition label.
+#' @param c0 name of the group with negative logFC, or \code{"Down"}.
+#' @param c1 name of the group with positive logFC, or \code{"Up"}.
 #' @param cluster_levels optional character vector for Y-axis cluster order.
 #' @param title optional plot title (e.g. comparison label).
 #' @return A \code{ggplot} object.
@@ -454,6 +454,8 @@ plot_crosscondition_deg_barplot <- function(numdegs,
     c("#2166AC", "#B2182B"),
     c(c0, c1)
   )
+  groups <- !identical(c(c0, c1), c("Down", "Up"))
+  higher <- if (groups) "higher in " else ""
 
   p <- ggplot2::ggplot(
     plot_df,
@@ -472,13 +474,13 @@ plot_crosscondition_deg_barplot <- function(numdegs,
     ggplot2::scale_y_discrete(limits = rev(cluster_levels)) +
     ggplot2::scale_fill_manual(
       values = fill_vals,
-      name = "Higher in"
+      name = if (groups) "Higher in" else "Direction"
     ) +
     ggplot2::labs(
       title = title,
       x = "Number of significant DEGs",
       y = NULL,
-      caption = paste0("Left (negative): higher in ", c0, "  |  Right (positive): higher in ", c1)
+      caption = paste0("Left (negative): ", higher, c0, "  |  Right (positive): ", higher, c1)
     ) +
     ggplot2::theme_linedraw() +
     ggplot2::theme(
@@ -591,25 +593,29 @@ select_top_crosscondition_deg_genes_pooled <- function(de_by_cluster,
 #' @param sobj Seurat object (integrated).
 #' @param genes character vector of gene symbols to plot.
 #' @param sample_codes sample \code{Code} values to include (typically from the comparison).
-#' @param c0 reference condition label.
-#' @param c1 test condition label.
+#' @param c0 name of the group with negative logFC, or \code{"Down"}.
+#' @param c1 name of the group with positive logFC, or \code{"Up"}.
 #' @param assay assay name for expression.
 #' @param slot assay layer/slot (default \code{"data"}).
 #' @param title optional plot title.
 #' @param cluster_id optional cluster id (without \code{cluster_} prefix); \code{NULL} uses all cells in the comparison.
 #' @param sample_metadata optional metadata with \code{Code} and \code{Condition} for sample ordering.
+#' @param samples optional data.frame with the \code{Code} of each sample to show, in
+#'   plotting order. Use it when the comparison is not between two groups of
+#'   Condition. It replaces \code{sample_codes} and \code{sample_metadata}.
 #' @return A \code{ggplot} object, or \code{NULL} if nothing to plot.
 #' @export
 plot_crosscondition_deg_dotplot <- function(sobj,
                                             genes,
-                                            sample_codes,
+                                            sample_codes = NULL,
                                             c0,
                                             c1,
                                             assay,
                                             slot = "data",
                                             title = NULL,
                                             cluster_id = NULL,
-                                            sample_metadata = NULL) {
+                                            sample_metadata = NULL,
+                                            samples = NULL) {
   if (is.null(genes) || !length(genes)) {
     return(NULL)
   }
@@ -626,7 +632,8 @@ plot_crosscondition_deg_dotplot <- function(sobj,
     cells <- cells[keep]
     md <- md[cells, , drop = FALSE]
   }
-  keep <- md$Condition %in% c(c0, c1)
+  if (!is.null(samples)) sample_codes <- samples$Code
+  keep <- if (is.null(samples)) md$Condition %in% c(c0, c1) else rep(TRUE, nrow(md))
   cells <- cells[keep]
   md <- md[cells, , drop = FALSE]
   if (!length(cells)) {
@@ -641,7 +648,9 @@ plot_crosscondition_deg_dotplot <- function(sobj,
     return(NULL)
   }
 
-  if (!is.null(sample_metadata)) {
+  if (!is.null(samples)) {
+    code_order <- intersect(samples$Code, md$Code)
+  } else if (!is.null(sample_metadata)) {
     subpmd <- sample_metadata[sample_metadata$Condition %in% c(c1, c0), , drop = FALSE]
     code_order <- c(
       subpmd$Code[subpmd$Condition == c1],
@@ -693,7 +702,11 @@ plot_crosscondition_deg_dotplot <- function(sobj,
       title = title,
       x = "Gene",
       y = "Sample",
-      caption = paste0("Positive logFC genes higher in ", c1, "; negative logFC higher in ", c0)
+      caption = if (identical(c(c0, c1), c("Down", "Up"))) {
+        "Top half: positive logFC (Up). Bottom half: negative logFC (Down)."
+      } else {
+        paste0("Positive logFC genes higher in ", c1, "; negative logFC higher in ", c0)
+      }
     )
 
   p

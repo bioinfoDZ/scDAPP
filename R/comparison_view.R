@@ -147,3 +147,22 @@
   copy <- vapply(used, function(v) .same_groups(sample_metadata[[v]], sample_metadata$Condition), NA)
   if (any(copy)) used else union(used, "Condition")
 }
+
+# What positive and negative mean in this comparison, as a sentence for the report.
+.direction_text <- function(row, what = "expression") {
+  view <- row$view
+  if (view$two_sided) {
+    held <- sub("^, ", "", .within_text(view$within, row$frame))
+    return(paste0(
+      "Positive means higher ", what, " in **", view$up, "**, and negative means higher ", what, " in **", view$down, "**",
+      if (nzchar(held)) paste0(" (", held, ")"), "."
+    ))
+  }
+  if (nlevels(view$samples$group) == 1L) {
+    return(paste0("This comparison is a trend. Positive (Up) means that ", what, " goes up with ", row$contrast, ", and negative (Down) that it goes down."))
+  }
+  paste0(
+    "This comparison is not one group against another, so its directions are called Up and Down. Positive (Up) means that `` ",
+    row$contrast, " `` is above zero. It does not mean that ", what, " is higher in any one group."
+  )
+}

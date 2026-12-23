@@ -68,9 +68,30 @@
   stop(
     "Milo can miss real changes in paired samples with this version of miloR (", utils::packageVersion("miloR"), "), and ",
     paste0("'", vapply(paired, `[[`, "", "label"), "'", collapse = ", "), " is paired. Install the fixed version with ",
-    "remotes::install_github(\"MarioniLab/miloR@350cb64\"), or set run_MILO = FALSE.",
+    "remotes::install_github(\"MarioniLab/miloR@350cb64\"), or turn Milo off.",
     call. = FALSE
   )
+}
+
+# Whether the standalone modules run Milo. Decided first, because Milo runs last and an error there
+# would lose the other results. NULL means "if it can": problems are then a warning.
+.decide_milo <- function(run_milo, comps, sample_metadata, Pseudobulk_mode) {
+  asked <- isTRUE(run_milo)
+  if (is.null(run_milo)) run_milo <- isTRUE(Pseudobulk_mode)
+  if (!isTRUE(run_milo)) return(FALSE)
+  if (!isTRUE(Pseudobulk_mode)) {
+    warning("Milo is skipped when Pseudobulk_mode is FALSE.", call. = FALSE)
+    return(FALSE)
+  }
+  problem <- tryCatch({
+    .milo_require()
+    .check_milo_pairing(.resolve_comparisons(comps, sample_metadata))
+    NULL
+  }, error = conditionMessage)
+  if (is.null(problem)) return(TRUE)
+  if (asked) stop(problem, call. = FALSE)
+  warning("Milo is skipped. ", problem, call. = FALSE)
+  FALSE
 }
 
 # The weights written out for limma::makeContrasts(), such as ConditionB - ConditionA.

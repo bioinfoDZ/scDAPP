@@ -280,6 +280,19 @@
   paste0(what, .within_text(row$view$within, row$frame))
 }
 
+# One row per comparison, for the reports.
+.comparison_table <- function(resolved) {
+  data.frame(
+    Label = names(resolved$rows),
+    Compares = vapply(resolved$rows, .describe_comparison, ""),
+    Formula = resolved$comps$formula,
+    Contrast = paste0("`` ", resolved$comps$contrast, " ``"),
+    Positive = vapply(resolved$rows, function(row) row$view$up, ""),
+    Negative = vapply(resolved$rows, function(row) row$view$down, ""),
+    row.names = NULL
+  )
+}
+
 .within_text <- function(within, frame) {
   if (!length(within)) return("")
   parts <- vapply(names(within), function(v) {

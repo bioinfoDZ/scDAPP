@@ -1,7 +1,9 @@
 # Full pipeline run on the 8-sample COVID fixture, for before/after comparison.
 #
 #   R_LIBS=<library with the scDAPP version to test> \
-#     Rscript tests/compare/run_full_pipeline.R <outdir> [comps.csv] [DE_test] [sample_metadata.csv]
+#     Rscript tests/compare/run_full_pipeline.R <outdir> [comps.csv or inputs.R] [DE_test]
+#
+# inputs.R defines sample_metadata and comps as data frames, and may set run_MILO.
 #
 # Whichever scDAPP is first on the library path is used, and R_LIBS also reaches the
 # parallel workers. PCs and resolution are fixed, because the comparison code does not
@@ -20,32 +22,36 @@ suppressPackageStartupMessages(library(scDAPP))
 cat("scDAPP from:", find.package("scDAPP"), "\n")
 scDAPP::attach_scDAPP_pipeline_libraries(load_risc = TRUE, quietly = TRUE)
 
-comps <- if (length(args) >= 2 && nzchar(args[2])) args[2] else {
-  p <- file.path(outdir, "comps.csv")
+DE_test <- if (length(args) >= 3 && nzchar(args[3])) args[3] else "EdgeR-LRT"
+sample_metadata <- file.path(data, "interaction_min8_GeneSymbols", "sample_metadata.csv")
+run_MILO <- TRUE
+if (length(args) >= 2 && grepl("\\.R$", args[2])) {
+  source(args[2])
+} else if (length(args) >= 2 && nzchar(args[2])) {
+  comps <- args[2]
+} else {
+  comps <- file.path(outdir, "comps.csv")
   utils::write.csv(data.frame(
     c0 = "COVID_MILD", c1 = "COVID_SEV",
     formula = c("~ Condition", "~ Condition + Batch", "~ Condition * Batch", "~ Condition * Batch"),
     contrast = c("", "", "", "ConditionCOVID_SEV:BatchJa005E"),
     label = c("SEV_vs_MILD", "SEV_vs_MILD_batch_adj", "SEV_vs_MILD_in_Ja001E", "SEV_x_Batch")
-  ), p, row.names = FALSE)
-  p
+  ), comps, row.names = FALSE)
 }
-DE_test <- if (length(args) >= 3 && nzchar(args[3])) args[3] else "EdgeR-LRT"
-meta <- if (length(args) >= 4 && nzchar(args[4])) args[4] else file.path(data, "interaction_min8_GeneSymbols", "sample_metadata.csv")
 ref <- file.path(data, "scDAPP_example_data", "TestCovidDataset", "labeltransferref")
 
 started <- Sys.time()
 res <- tryCatch({
   scDAPP::scRNAseq_pipeline_runner(
     datadir = file.path(data, "COVID_MostSamples_500Cells_GeneSymbols", "datadir"),
-    outdir = outdir, sample_metadata = meta, comps = comps, input_seurat_obj = TRUE,
+    outdir = outdir, sample_metadata = sample_metadata, comps = comps, input_seurat_obj = TRUE,
     use_labeltransfer = TRUE,
     refdatapath = file.path(ref, "LabelTransferRef_SCTnormalized.rds"),
     m_reference = file.path(ref, "LabelTransferRefMarkers.rds"),
     pcs_int = 30, res_int = 0.5, integration_method = "RISC",
     Pseudobulk_mode = !DE_test %in% c("wilcox", "wilcox_limma", "t", "MAST", "LR"),
     DE_test = DE_test, species = "Homo sapiens", workernum = 6L,
-    run_ORA = TRUE, run_MILO = TRUE, title = "scDAPP test run", author = "test"
+    run_ORA = TRUE, run_MILO = run_MILO, title = "scDAPP test run", author = "test"
   )
   "ok"
 }, error = function(e) paste("ERROR:", conditionMessage(e)))

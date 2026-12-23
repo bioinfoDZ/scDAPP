@@ -449,7 +449,8 @@ comps <- scDAPP::preflight_comparisons(
   run_MILO = run_MILO
 )
 # For each comparison: its samples, their groups, and the names of its two directions
-comparisons <- scDAPP:::.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))$rows
+resolved_comps <- scDAPP:::.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))
+comparisons <- resolved_comps$rows
 
 
 
@@ -706,7 +707,7 @@ plotlab <- '
 
 ### Comparisons to perform
 
-We set up a cross-condition comparison using each row of the table below. For each row, c1 (test) is compared with c0 (reference); positive log2FC means higher expression or abundance in c1.
+We set up a comparison for each row of the table below. The last two columns say what a positive and a negative result mean. Up and Down are used when a comparison is not one group against another, such as an interaction or a trend with age.
 
 
 
@@ -714,7 +715,7 @@ We set up a cross-condition comparison using each row of the table below. For ea
 
 cat(plotlab)
 
-knitr::kable(comps)
+knitr::kable(scDAPP:::.comparison_table(resolved_comps))
 
 
 
@@ -4976,9 +4977,9 @@ compslen <- seq_len(nrow(comps))
 
 for(compidx in compslen){
   
-  c1 <- comps$c1[compidx]
-  c0 <- comps$c0[compidx]
   lab <- comps$label[compidx]
+  row <- comparisons[[lab]]
+  two_sided <- row$view$two_sided
   
   compres_sub <- composition_results[composition_results$label == lab, , drop = FALSE]
   
@@ -5002,10 +5003,11 @@ for(compidx in compslen){
 
 Here we plot a heatmap of the cell proportions and compositional analysis from the %s analysis.
 
-Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05.
+Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05. %s %s
 
 '
-  cat(sprintf(plotlab, comptestused))
+  cat(sprintf(plotlab, comptestused, scDAPP:::.direction_text(row, 'abundance'),
+              if (two_sided) 'The bars on the right show the mean proportion in each of the two groups.' else 'The bars on the right show the t-statistic.'))
   if (!is.null(composition_plots[[lab]])) {
     print(composition_plots[[lab]])
   } else {
@@ -5025,20 +5027,25 @@ Here we plot a table of the cell proportions and compositional analysis from the
 
 Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05. FDR is not used to define significance but is provided for convenience.
 
-PropMean_c1 / PropMean_c0 are mean cluster proportions in the test (c1) and reference (c0) conditions. They are omitted (shown as NA) when the contrast is a single coefficient such as an interaction term.
+%s
 
 '
   
-  cat(sprintf(plotlab, comptestused))
-  print_compres <- compres_sub[, c("cluster", "significant", "PropMean_c1", "PropMean_c0",
-                                   "PropRatio", "Tstatistic", "P.Value", "FDR"), drop = FALSE]
+  cat(sprintf(plotlab, comptestused, if (two_sided) {
+    'The PropMean columns are the mean cluster proportions in the samples of the two groups that are compared, and PropRatio is the first divided by the second.'
+  } else {
+    'Mean proportions and their ratio are not shown, because this comparison is not between two groups.'
+  }))
+  num_cols <- c(if (two_sided) c("PropMean_c1", "PropMean_c0", "PropRatio"), "Tstatistic", "P.Value", "FDR")
+  print_compres <- compres_sub[, c("cluster", "significant", num_cols), drop = FALSE]
   if (any(compres_sub$significant)) {
     print_compres$cluster <- ifelse(print_compres$significant,
                                     paste0("* ", print_compres$cluster, " *"),
                                     print_compres$cluster)
   }
-  num_cols <- c("PropMean_c1", "PropMean_c0", "PropRatio", "Tstatistic", "P.Value", "FDR")
   print_compres[, num_cols] <- round(print_compres[, num_cols], 3)
+  colnames(print_compres) <- sub("PropMean_c1", paste0("PropMean ", row$view$up), colnames(print_compres), fixed = TRUE)
+  colnames(print_compres) <- sub("PropMean_c0", paste0("PropMean ", row$view$down), colnames(print_compres), fixed = TRUE)
   print(knitr::kable(print_compres))
   
 }
@@ -5173,7 +5180,7 @@ if (isTRUE(Pseudobulk_mode)) {
 } else {
   detestused_text <- paste0(
     "This analysis used ", de_test_phrase, ". ",
-    "The normalized counts of each gene are compared between cells in c1 (test) and c0 (reference) in each cluster."
+    "The normalized counts of each gene are compared between the cells of the two groups in each cluster."
   )
 }
 
@@ -5253,9 +5260,11 @@ dir.create(outdir_DE_plots, recursive = T)
 DEplots_comps <- lapply(compslen, function(compidx){
   
   
-  c1 <- comps$c1[compidx]
-  c0 <- comps$c0[compidx]
   lab <- comps$label[compidx]
+  # The samples that are compared, and the names of the two directions: the two groups, or Down and Up
+  view <- comparisons[[lab]]$view
+  c1 <- view$up
+  c0 <- view$down
   formula_i <- if ("formula" %in% colnames(de_results)) {
     unique(as.character(de_results$formula[de_results$label == lab]))[1]
   } else {
@@ -5294,7 +5303,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
   rownames(numdegs_all) <- NULL
   
   numdegs_kable <- numdegs_all
-  colnames(numdegs_kable) <- c("Cluster", paste0(c0, "_high"), paste0(c1, "_high"))
+  colnames(numdegs_kable) <- c("Cluster", if (view$two_sided) paste0(c(c0, c1), "_high") else c(c0, c1))
   
   deg_count_barplot <- scDAPP::plot_crosscondition_deg_barplot(
     numdegs = numdegs_all,
@@ -5312,9 +5321,6 @@ DEplots_comps <- lapply(compslen, function(compidx){
   numdegs <- scDAPP:::.clusters_with_significant_degs(numdegs)
   
   
-  #make sure all samples from pmd are in the mlist...
-  subpmd <- sample_metadata[sample_metadata$Condition %in% c(c1, c0),]
-  
   #for each cluster, get the up/dn DEGs
   i = 3
   clustres <- lapply(seq_len(nrow(numdegs)), function(i){
@@ -5326,47 +5332,6 @@ DEplots_comps <- lapply(compslen, function(compidx){
       crossconditionDE_lfc_thres,
       crossconditionDE_min.pct
     )
-    
-    
-    ### Sep 22 2024
-    ## we started saving normcounts and rawcounts, which broke this code.
-    # we will strip "normcounts" from the colnames
-    colnames(m) <- gsub('normcounts_', '', colnames(m))
-    
-    
-    
-    #make sure all samples are in top
-    # only if de pseudobulk
-    if(Pseudobulk_mode == T){
-      
-      if( any(!( subpmd$Code %in% colnames(m))) ){
-        
-        missingcodes <- subpmd$Code[!(subpmd$Code %in% colnames(m))]
-        missingcodecols <- lapply(missingcodes, function(code){
-          missingdf <- data.frame(missing = rep(0, nrow(m)) )
-          colnames(missingdf) <- code
-          return(missingdf)
-        })
-        
-        missingcodecols <- dplyr::bind_cols(missingcodecols)
-        
-        
-        
-        #bind missing cols to results
-        m <- cbind(m,missingcodecols)
-        
-      }
-      
-      #make sure order of samples is consistent
-      m_nosamp <- m[,!(colnames(m) %in% subpmd$Code)]
-      msamp <- m[,colnames(m) %in% subpmd$Code,drop=F]
-      msamp <- msamp[, match(subpmd$Code, colnames(msamp)) ]
-      
-      m <- cbind(m_nosamp, msamp)
-      
-      
-      
-    }
     
     
     m$cluster <- clustlab
@@ -5739,14 +5704,13 @@ DEplots_comps <- lapply(compslen, function(compidx){
     dp_top_degs <- scDAPP::plot_crosscondition_deg_dotplot(
       sobj = sobjint,
       genes = cluster_genes$all,
-      sample_codes = subpmd$Code,
+      samples = view$samples,
       c0 = c0,
       c1 = c1,
       assay = int_config$de_wilcox_assay,
       slot = int_config$de_wilcox_slot,
       title = paste0(lab, ": ", cluster),
-      cluster_id = cluster_noprefix,
-      sample_metadata = sample_metadata
+      cluster_id = cluster_noprefix
     )
     
     # Cells in this cluster and comparison. A cluster with DEG rows but no
@@ -5757,10 +5721,9 @@ DEplots_comps <- lapply(compslen, function(compidx){
       layer = int_config$de_wilcox_slot
     )
     md <- sobjint@meta.data
-    mdclust <- md[md$seurat_clusters == cluster_noprefix, , drop = FALSE]
-    mdclust <- mdclust[mdclust$Condition %in% c(c1, c0), , drop = FALSE]
-    mdclust$Condition <- factor(mdclust$Condition, levels = c(c1, c0))
-    mdclust <- mdclust[order(mdclust$Condition), , drop = FALSE]
+    mdclust <- md[md$seurat_clusters == cluster_noprefix & md$Code %in% view$samples$Code, , drop = FALSE]
+    mdclust$Group <- view$samples$group[match(mdclust$Code, view$samples$Code)]
+    mdclust <- mdclust[order(mdclust$Group), , drop = FALSE]
     clustcells <- rownames(mdclust)
     clustcells <- clustcells[clustcells %in% colnames(assay_mat)]
     mdclust <- mdclust[clustcells, , drop = FALSE]
@@ -5786,7 +5749,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
           cluster_row_slices = FALSE, cluster_rows = FALSE,
           show_row_names = nrow(mat) <= 50,
           name = heat_name,
-          column_split = mdclust$Condition,
+          column_split = if (nlevels(droplevels(mdclust$Group)) > 1L) droplevels(mdclust$Group),
           row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
           border_gp = gpar(col = "black", lwd = 1)
         )
@@ -6072,9 +6035,11 @@ compslen <- nrow(comps)
 for(compidx in c(1:compslen) ){
   
   
-  c1 <- comps$c1[compidx]
-  c0 <- comps$c0[compidx]
   lab <- comps$label[compidx]
+  row <- comparisons[[lab]]
+  c1 <- row$view$up
+  c0 <- row$view$down
+  direction_text <- scDAPP:::.direction_text(row)
   
   # get the deplots
   deplotlist <- DEplots_comps[[lab]]
@@ -6107,11 +6072,11 @@ Here we check number of differentially expressed genes (DEGs) after applying som
 
 * Log Fold Change > +/- %s
 
-* Proportion of cells expressing the gene in %s (c1, test; pct.1) > %s if log fold change is positive
+* Proportion of cells expressing the gene > %s %s
 
-* Proportion of cells expressing the gene in %s (c0, reference; pct.2) > %s if log fold change is negative
+%s
 
-The first count column is genes higher in %s (c0, reference). The second count column is genes higher in %s (c1, test). Positive log fold change means higher expression in c1.
+The first count column is genes with a negative log fold change, and the second is genes with a positive one.
 
 Finally, the thresholds above do not affect downstream results from pathway analysis, they are just meant to count the number of DEGs. Downstream usage of DEGs can use these thresholds, or you can choose other appropriate cutoffs.
 
@@ -6121,12 +6086,9 @@ Finally, the thresholds above do not affect downstream results from pathway anal
       plotlab,
       crossconditionDE_padj_thres,
       crossconditionDE_lfc_thres,
-      c1,
       crossconditionDE_min.pct,
-      c0,
-      crossconditionDE_min.pct,
-      c0,
-      c1
+      if (row$view$two_sided) paste0('in ', c1, ' (pct.1) if log fold change is positive, or in ', c0, ' (pct.2) if it is negative') else 'in at least one of the groups that are compared (pct.max)',
+      direction_text
     ))
     
   }
@@ -6145,7 +6107,9 @@ Here we check number of differentially expressed genes (DEGs) after applying som
 
 * Log Fold Change > +/- %s
 
-The first count column is genes higher in %s (c0, reference). The second count column is genes higher in %s (c1, test). Positive log fold change means higher expression in c1.
+%s
+
+The first count column is genes with a negative log fold change, and the second is genes with a positive one.
 
 Finally, the thresholds above do not affect downstream results from pathway analysis, they are just meant to count the number of DEGs. Downstream usage of DEGs can use these thresholds, or you can choose other appropriate cutoffs.
 
@@ -6155,8 +6119,7 @@ Finally, the thresholds above do not affect downstream results from pathway anal
       plotlab,
       crossconditionDE_padj_thres,
       crossconditionDE_lfc_thres,
-      c0,
-      c1
+      direction_text
     ))
     
   }
@@ -6169,7 +6132,7 @@ Finally, the thresholds above do not affect downstream results from pathway anal
 
 ### Diverging barplot of DEG counts per cluster
 
-This barplot summarizes the same DEG counts as the table above. Bars extending to the left (negative) indicate genes higher in %s; bars extending to the right (positive) indicate genes higher in %s. All integrated clusters are shown, including those with zero significant DEGs.
+This barplot summarizes the same DEG counts as the table above. Bars extending to the left are genes with a negative log fold change (%s); bars extending to the right are genes with a positive one (%s). All integrated clusters are shown, including those with zero significant DEGs.
 
 
 "
@@ -6272,9 +6235,9 @@ To ensure the differential expression results are robust, it is helpful to inspe
         '
 ##### Differentially Expressed Gene Heatmap for all cells in this cluster
 
-Here, we plot all significant DEGs for all cells in this cluster. Positive log fold change means higher expression in ',
-        c1,
-        ' (c1, the test condition).
+Here, we plot all significant DEGs for all cells of this cluster in the samples that are compared. ',
+        direction_text,
+        '
 
 
 '
@@ -6294,9 +6257,9 @@ Here, we plot all significant DEGs for all cells in this cluster. Positive log f
 
 Here, we plot all significant DEGs after averaging the ',
         int_config$de_wilcox_assay,
-        ' values for samples in this cluster. Positive log fold change means higher expression in ',
-        c1,
-        ' (c1, the test condition).
+        ' values for samples in this cluster. ',
+        direction_text,
+        '
 
 
 '
@@ -6310,7 +6273,7 @@ Here, we plot all significant DEGs after averaging the ',
       plotlab <- '
 ##### Pseudobulk heatmap annotated by the model formula
 
-Each column is one sample in the model. The bars above the heatmap are the variables in the formula, and the samples are ordered by those variables. A blocking factor, when the formula has one, is the first sort key. The logFC bar on the left is red when the coefficient is positive and blue when it is negative.
+Each column is one sample in the model, including samples that are not part of this comparison. The bars above the heatmap are the variables in the formula, and Condition. The samples are ordered by the variables in the formula. A blocking factor, when the formula has one, is the first sort key. The logFC bar on the left is red when the coefficient is positive and blue when it is negative.
 
 
 '
@@ -6384,8 +6347,6 @@ compslen <- nrow(comps)
 for(compidx in c(1:compslen) ){
 
 
-  c1 <- comps$c1[compidx]
-  c0 <- comps$c0[compidx]
   lab <- comps$label[compidx]
 
   figs <- scDAPP::pathway_comparison_figures(
@@ -6400,6 +6361,7 @@ for(compidx in c(1:compslen) ){
   pathway_analysis_main_nonull <- summplots_cats
 
   cat(sprintf("\n\n## %s\n\n", lab))
+  cat(scDAPP:::.direction_text(comparisons[[lab]], "expression of the pathway\'s genes"), "\n\n")
   
   
   
@@ -6418,7 +6380,7 @@ for(compidx in c(1:compslen) ){
       cat("\n\n#### Summary, no pathways enriched\n\nThis category had no significantly enriched pathways.\n\n")
     } else {
       cat("\n\n#### Summary of enriched pathways\n\n")
-      cat("Dot color is the normalized enrichment score for this comparison's coefficient. Red is a positive coefficient and blue is a negative coefficient. If a category has more than 30 pathway rows, the plot keeps the top 5 per cluster in each direction, and still shows a pathway in every cluster where it was enriched.\n\n")
+      cat("Dot color is the normalized enrichment score. Red is positive and blue is negative. If a category has more than 30 pathway rows, the plot keeps the top 5 per cluster in each direction, and still shows a pathway in every cluster where it was enriched.\n\n")
       print(summplot)
     }
 
@@ -6429,7 +6391,7 @@ for(compidx in c(1:compslen) ){
     if (!length(heats)) next
 
     cat("\n\n#### Leading-edge expression by cluster\n\n")
-    cat("Each heatmap is the mean log1p pseudobulk expression of the leading-edge genes for the pathways from the summary plot in that cluster. Samples follow the differential-expression layout: when the formula is Condition only, columns are split into the test condition then the reference and annotated by Condition. Other formulas are annotated by the formula variables. The bar on the left is the normalized enrichment score.\n\n")
+    cat("Each heatmap is the mean log1p pseudobulk expression of the leading-edge genes for the pathways from the summary plot in that cluster. When the formula is Condition only, the columns are the samples that are compared, split by group. With other formulas they are all samples, annotated by the variables in the formula and Condition. The bar on the left is the normalized enrichment score.\n\n")
 
     for (clust in names(heats)) {
       cat(sprintf("\n\n##### %s\n\n", clust))

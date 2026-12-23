@@ -46,6 +46,10 @@ test_that("paired rows stop when miloR cannot fit them, before anything runs", {
   expect_error(suppressMessages(preflight_comparisons(md, paired, DE_test = "Dream", run_MILO = TRUE)), "install_github\\(\"MarioniLab/miloR@350cb64\"\\)")
   expect_message(preflight_comparisons(md, paired, DE_test = "Dream"), "Drug_KO vs Vehicle_KO")
   expect_message(preflight_comparisons(md, comps, run_MILO = TRUE), "Baselines")
+  # the standalone modules decide before anything else runs: skip unless Milo was asked for
+  decide <- function(x, rows = paired, pb = TRUE) scDAPP:::.decide_milo(x, rows, md, pb)
+  expect_warning(expect_false(decide(NULL)), "Milo is skipped. .*is paired"); expect_error(decide(TRUE), "is paired")
+  expect_true(decide(NULL, comps)); expect_false(decide(FALSE)); expect_warning(expect_false(decide(TRUE, comps, FALSE)), "Pseudobulk_mode is FALSE")
 })
 
 test_that("paired: every contrast keeps the pairing and is in log2", {

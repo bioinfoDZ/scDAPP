@@ -23,9 +23,9 @@ count_crosscondition_degs(
 
 \item{min_pct}{minimum expression fraction threshold.}
 
-\item{c0}{reference condition label (column for genes higher in \code{c0}, negative LFC).}
+\item{c0}{name of the column for genes with negative LFC: the reference group, or \code{"Down"}.}
 
-\item{c1}{test condition label (column for genes higher in \code{c1}, positive LFC).}
+\item{c1}{name of the column for genes with positive LFC: the test group, or \code{"Up"}.}
 }
 \value{
 Matrix with rownames = cluster names and columns \code{c0}, \code{c1} (counts).

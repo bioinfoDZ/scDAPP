@@ -36,6 +36,7 @@ test_that("a factor Code sorts the samples; repeated Codes and reserved names st
   out <- read_md(md)
   expect_equal(out$Code, c("d", "b", "a", "c")); expect_type(out$Code, "character")
   expect_equal(out$Sample, c("s4", "s2", "s1", "s3"))
+  expect_equal(levels(out$Condition), c("WT", "KO"))   # first appearance in the table as given, not as sorted
   expect_error(read_md(transform(md, Code = "a")), "own Code")
   expect_error(read_md(cbind(md, seurat_clusters = 1:4, nCount_RNA = 1:4)), "'seurat_clusters', 'nCount_RNA'")
 })

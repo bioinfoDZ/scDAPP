@@ -230,11 +230,6 @@ comparative_module <- function(
   if (is.na(workernum) || workernum < 1L) workernum <- 1L
 
   method <- .subset_parent_method(sobjint, integration_method)
-  if (is.null(run_milo)) run_milo <- isTRUE(Pseudobulk_mode)
-  if (isTRUE(run_milo) && !isTRUE(Pseudobulk_mode)) {
-    warning("Milo is skipped when Pseudobulk_mode is FALSE.", call. = FALSE)
-    run_milo <- FALSE
-  }
 
   sample_metadata <- .subset_standardize_sample_metadata(
     sample_metadata, sample_column, condition_column
@@ -247,6 +242,7 @@ comparative_module <- function(
   obj <- filtered$obj
   sample_metadata <- filtered$sample_metadata
   comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
+  run_milo <- .decide_milo(run_milo, comps, sample_metadata, Pseudobulk_mode)
   cfg <- resolve_integration_config(method)
   if (verbose) {
     message(
@@ -295,6 +291,7 @@ comparative_module <- function(
       n_groups = n_groups,
       pseudobulk = isTRUE(Pseudobulk_mode),
       dimplots = dimplots,
+      comparisons = .comparison_table(.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))),
       composition = comparative$composition,
       de_top = .subset_de_top_table(comparative$de_results, 10L),
       pathways = comparative$pathways,

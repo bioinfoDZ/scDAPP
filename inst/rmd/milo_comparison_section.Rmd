@@ -1,8 +1,8 @@
 ```{r milo-comp-head-{{chunk_id}}, echo=FALSE, results='asis', warning=FALSE, message=FALSE}
 cat(sprintf("\n\n## %s\n\n", milo_lab))
 cat(sprintf(
-  "Comparison of %s (test, c1) versus %s (reference, c0), formula `%s`, contrast `%s`.\n\n",
-  one$c1, one$c0, one$formula, one$contrast
+  "This tests %s, with the formula `%s` and the contrast `` %s ``.\n\n",
+  one$description, one$formula, one$contrast
 ))
 if (isTRUE(one$skipped)) {
   cat(sprintf("This comparison was skipped: %s\n\n", one$skip_reason))
@@ -15,8 +15,8 @@ if (isTRUE(one$skipped)) {
 ```{r milo-comp-beeswarm-{{chunk_id}}, echo=FALSE, results='asis', warning=FALSE, message=FALSE, fig.width=6.5, fig.height=5, eval=!isTRUE(one$skipped)}
 cat("\n\n### Beeswarm of neighborhood log fold changes\n\n")
 cat(sprintf(
-  "Each point is one neighborhood. The horizontal axis is the log fold change in cell abundance (positive means more cells in the test group). The vertical axis is the integrated cluster that contributes the most cells to that neighborhood. Neighborhoods with SpatialFDR below %s are colored by their log fold change: blue is a decrease and red is an increase. Neighborhoods above that cutoff are grey and are not on the color scale. Neighborhoods overlap, so a cluster can contain both enriched and depleted neighborhoods.\n\n",
-  milo_fdr_label
+  "Each point is one neighborhood. The horizontal axis is the log fold change in cell abundance (positive means more cells %s). The vertical axis is the integrated cluster that contributes the most cells to that neighborhood. Neighborhoods with SpatialFDR below %s are colored by their log fold change: blue is a decrease and red is an increase. Neighborhoods above that cutoff are grey and are not on the color scale. Neighborhoods overlap, so a cluster can contain both enriched and depleted neighborhoods.\n\n",
+  if (one$two_sided) paste("in", one$up) else "on the + side of the contrast", milo_fdr_label
 ))
 print(one$beeswarm)
 ```

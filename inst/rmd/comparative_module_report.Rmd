@@ -78,6 +78,11 @@ cat(sprintf(
 ))
 ```
 
+```{r comparisons-table, results='asis'}
+cat("Positive and negative say what the two directions of each result mean. Up and Down are used when a comparison is not one group against another, such as an interaction.\n\n")
+print(knitr::kable(report$comparisons))
+```
+
 # Embedding
 
 ```{r dimplots, fig.width=8, fig.height=6}

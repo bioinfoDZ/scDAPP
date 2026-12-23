@@ -19,6 +19,15 @@ md <- utils::read.csv(file.path(root, "tests/private/TEST_DATA/interaction_min8_
 # Made-up pairs: one MILD and one SEV sample of the same batch share a patient
 md$Patient <- paste0("P", ave(seq_len(nrow(md)), md$Condition, FUN = seq_along))
 clusters <- "seurat_clusters"
+if (part == "Dream") {
+  # One mixed model per gene takes hours for all genes: use 800 of them, in the three largest clusters
+  counts <- SeuratObject::LayerData(obj, "counts", assay = "RNA")
+  total <- Matrix::rowSums(counts)
+  genes <- names(sort(total[total > 300], decreasing = TRUE))
+  keep <- names(sort(table(obj$seurat_clusters), decreasing = TRUE))[1:3]
+  obj <- obj[genes[round(seq(1, length(genes), length.out = 800))], obj$seurat_clusters %in% keep]
+  obj$seurat_clusters <- droplevels(obj$seurat_clusters)
+}
 
 rows <- function(suffix = "", interaction = "ConditionCOVID_SEV:BatchJa005E") data.frame(
   c0 = "COVID_MILD", c1 = "COVID_SEV",

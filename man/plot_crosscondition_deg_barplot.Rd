@@ -16,9 +16,9 @@ plot_crosscondition_deg_barplot(
 \item{numdegs}{matrix from \code{count_crosscondition_degs()} or a data.frame
 with a cluster column and two count columns for \code{c0} and \code{c1}.}
 
-\item{c0}{reference condition label.}
+\item{c0}{name of the group with negative logFC, or \code{"Down"}.}
 
-\item{c1}{test condition label.}
+\item{c1}{name of the group with positive logFC, or \code{"Up"}.}
 
 \item{cluster_levels}{optional character vector for Y-axis cluster order.}
 
