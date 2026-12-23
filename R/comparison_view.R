@@ -194,6 +194,20 @@
   if (limit > 0) circlize::colorRamp2(c(-limit, 0, limit), c("blue", "#EEEEEE", "red"))
 }
 
+# Height in inches of a composition heatmap: a line for each cluster, and the sample names below, at
+# about 11 letters to an inch. At least 7.
+.composition_fig_height <- function(proportions) {
+  min(20, max(7, 2.2 + 0.2 * nrow(proportions) + max(0, nchar(colnames(proportions))) / 11))
+}
+
+# Writes the value in each cell of a heatmap, small enough to fit the cell. For cell_fun.
+.write_in_cells <- function(values) {
+  function(j, i, x, y, width, height, fill) {
+    size <- min(10, grid::convertWidth(width, "points", TRUE) / 2.1, grid::convertHeight(height, "points", TRUE) / 1.1)
+    grid::grid.text(sprintf("%.2f", values[i, j]), x, y, gp = grid::gpar(fontsize = size))
+  }
+}
+
 # What positive and negative mean in this comparison, as a sentence for the report.
 .direction_text <- function(row, what = "expression") {
   view <- row$view

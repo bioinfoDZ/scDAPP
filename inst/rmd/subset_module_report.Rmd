@@ -155,7 +155,7 @@ if (is.null(lt)) {
 
 # Composition
 
-```{r composition, fig.width=8, fig.height=7}
+```{r composition, fig.width=8, fig.height=scDAPP:::.composition_fig_height(report$composition$globalcomposition$proptab)}
 comp <- report$composition
 if (!is.null(comp$globalcomposition$hmprop)) {
   print_plot(comp$globalcomposition$hmprop)

@@ -900,6 +900,7 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
     show_column_names = TRUE,
     column_names_side = "bottom",
     column_names_rot = 90,
+    column_names_max_height = grid::unit(20, "cm"),
     column_names_gp = grid::gpar(fontsize = 8),
     show_row_names = isTRUE(show_names),
     row_names_gp = grid::gpar(fontsize = 7),
@@ -1702,13 +1703,7 @@ de_across_conditions_module <- function(sobjint,
     cluster_rows = FALSE,
     cluster_columns = FALSE,
     right_annotation = row_ha,
-    cell_fun = function(j, i, x, y, width, height, fill) {
-      grid::grid.text(
-        sprintf("%.2f", comp_proptab[i, j]),
-        x, y,
-        gp = grid::gpar(fontsize = 10)
-      )
-    }
+    cell_fun = .write_in_cells(comp_proptab)
   )
 }
 
@@ -2589,7 +2584,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
   # axis is about 460 points high.
   for (size in seq(8, 4.5, by = -0.5)) {
     lines <- lapply(gsub("_", " ", ord_ids, fixed = TRUE), .wrap_text, width = round(35 * 8 / size))
-    height <- size * (0.9 + 0.85 * (lengths(lines) - 1))
+    height <- size * (0.9 + 1.05 * (lengths(lines) - 1))   # points, with the line height set below
     if (all((height[-1] + height[-length(height)]) / 2 <= 460 / length(ord_ids))) break
   }
   labels <- vapply(lines, paste, "", collapse = "\n")
@@ -2792,6 +2787,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
     column_split = column_split,
     show_column_names = TRUE,
     column_names_rot = 90,
+    column_names_max_height = grid::unit(20, "cm"),
     column_names_gp = grid::gpar(fontsize = 8),
     show_row_names = TRUE,
     row_labels = row_labels,
@@ -2867,24 +2863,30 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
   view <- .view_from_table(comparison, sample_metadata)
   if (is.null(pathway_analysis_mainlist)) pathway_analysis_mainlist <- list()
 
-  summarypdf <- paste0(pwayoutdir, "/SummaryDotPlots.pdf")
-  grDevices::pdf(summarypdf, width = 8, height = 8)
+  # The file is opened with the first plot, because a PDF without pages cannot be read
+  printer <- function(file, width, height) {
+    open <- FALSE
+    function(p) {
+      if (is.null(p)) return(invisible(NULL))
+      if (!open) grDevices::pdf(paste0(pwayoutdir, "/", file), width = width, height = height)
+      open <<- TRUE
+      print(p)
+    }
+  }
+  print_summary <- printer("SummaryDotPlots.pdf", 8, 8)
   for (catname in names(pathway_analysis_mainlist)) {
     plot_table <- .pathway_category_plot_table(pathway_analysis_mainlist[[catname]])
     if (isTRUE(legacy)) {
       plots <- .pathway_summary_legacy_plots(plot_table, catname, comparison$up_label, comparison$down_label, cp.font.size)
-      for (one in plots) if (!is.null(one)) print(one)
+      for (one in plots) print_summary(one)
     } else {
-      kept <- .pathway_summary_keep(plot_table)
-      one <- .pathway_summary_dotplot(kept, catname, subtitle)
-      if (!is.null(one)) print(one)
+      print_summary(.pathway_summary_dotplot(.pathway_summary_keep(plot_table), catname, subtitle))
     }
   }
   while (!is.null(grDevices::dev.list())) grDevices::dev.off()
 
   if (!isTRUE(legacy)) {
-    heatpdf <- paste0(pwayoutdir, "/LeadingEdgeMeanHeatmaps.pdf")
-    grDevices::pdf(heatpdf, width = 11, height = 8)
+    print_heatmap <- printer("LeadingEdgeMeanHeatmaps.pdf", 11, 8)
     for (catname in names(pathway_analysis_mainlist)) {
       plot_table <- .pathway_category_plot_table(pathway_analysis_mainlist[[catname]])
       kept <- .pathway_summary_keep(plot_table)
@@ -2906,7 +2908,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
           category = catname,
           colors = colors
         )
-        if (!is.null(one)) print(one$heatmap)
+        print_heatmap(one$heatmap)
       }
     }
     while (!is.null(grDevices::dev.list())) grDevices::dev.off()
@@ -4036,9 +4038,7 @@ compositional_analysis_module <- function(sobjint,
                                       column_title_rot = .group_name_rot(sample_metadata$Condition),
                                       column_names_max_height = unit(20, "cm"),
                                       cluster_rows = T, cluster_columns = F,
-                                      cell_fun = function(j, i, x, y, width, height, fill) {
-                                        grid.text(sprintf("%.2f", proptab[i, j]), x, y, gp = gpar(fontsize = 10))
-                                      })
+                                      cell_fun = .write_in_cells(proptab))
   }
 
 
@@ -4052,7 +4052,7 @@ compositional_analysis_module <- function(sobjint,
 
   hmprop_file <- paste0(outdir_comp, '/HeatmapProportions.pdf')
   if (!is.null(hmprop)) {
-    pdf(hmprop_file, height = 7, width = 7)
+    pdf(hmprop_file, height = .composition_fig_height(proptab), width = 7)
     print(hmprop)
     dev.off()
   }
@@ -4314,7 +4314,7 @@ compositional_analysis_module <- function(sobjint,
 
     if (!is.null(hmprop_comp)) {
       hmprop_comp_file <- paste0(outdir_comp_thiscomparison, '/HeatmapProportions.pdf')
-      pdf(hmprop_comp_file, height = 7, width = 7)
+      pdf(hmprop_comp_file, height = .composition_fig_height(proptab), width = 7)
       print(hmprop_comp)
       dev.off()
     }

@@ -3450,7 +3450,8 @@ int_fig <- list(
   alluvial = list(width = 8, height = 6),
   alluvial_sample = list(width = 7, height = 5.5),
   twt = list(width = 7, height = 6),
-  twt_sample = list(width = 7, height = 6)
+  twt_sample = list(width = 7, height = 6),
+  comparison = list(width = 7, height = 9)
 )
 if (!is.null(int_auto_selection)) {
   stab_mod <- scDAPP::integration_stability_plots_module(
@@ -3806,6 +3807,9 @@ mdint <- sobjint@meta.data
 .mdint_n_samp <- length(unique(as.character(mdint$Code)))
 .mdint_n_cond <- length(unique(as.character(mdint$Condition)))
 .int_split_nrow <- max(1L, as.integer(ceiling(.mdint_n_cond / 2)))
+# Inches for the cells of twt_colored_heatmap, which are at least 5.5 mm high and wide
+.twt_rows <- max(80, 5.5 * nlevels(sobjint$seurat_clusters)) / 25.4
+.twt_samples <- 5.5 * .mdint_n_samp / 25.4
 int_fig <- list(
   umap = list(width = 8, height = 8),
   umap_split = list(
@@ -3820,9 +3824,14 @@ int_fig <- list(
     height = min(12, max(6, 4 * .int_split_nrow))
   ),
   alluvial_sample = list(width = 7, height = 5.5),
-  twt = list(width = 7, height = 6),
-  # Sample names stand upright below this table, about 11 letters to an inch
-  twt_sample = list(width = 7, height = min(14, max(6, 4 + max(nchar(as.character(mdint$Code))) / 11)))
+  twt = list(width = 7, height = max(6, .twt_rows + 2)),
+  # Sample names stand upright below this table, at about 11 letters to an inch
+  twt_sample = list(
+    width = max(7, .twt_samples + 1.5),
+    height = max(6, .twt_rows + max(nchar(as.character(mdint$Code))) / 11 + 1)
+  ),
+  # Heatmaps with one column per sample
+  comparison = list(width = min(14, max(7, 5 + 0.17 * .mdint_n_samp)), height = 9)
 )
 
 
@@ -4909,7 +4918,7 @@ rm(comp_result)
 
 
 
-```{r print_compositional,  fig.keep='all', message=FALSE, results='asis', fig.width = 7, fig.height = 7}
+```{r print_compositional,  fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=scDAPP:::.composition_fig_height(globalcomposition$proptab)}
 
 
 plotlab <- '
@@ -6032,7 +6041,7 @@ if(run_ORA == T){
 
 
 
-```{r print_pwayanalysis_to_html,  fig.keep='all', message=FALSE, results='asis', fig.width = 7, fig.height = 9}
+```{r print_pwayanalysis_to_html,  fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=int_fig$comparison$height}
 
 
 
@@ -6353,7 +6362,7 @@ GSEA is preferred over other pathway analysis such as Fisher tests or chi-square
 The pathways we choose in pathway analysis are derived from the Molecular Signatures Database (MSigDB) where they are sorted by categories, such as Gene Ontology (GO) Biological Process, GO Molecular Function, KEGG, Reactome, etc. These are databases that annotate genes by function or molecular pathway.
 
 
-```{r print_pathway_to_html, fig.keep='all', message=FALSE, results='asis', fig.width=7, fig.height=9}
+```{r print_pathway_to_html, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=int_fig$comparison$height}
 
 
 compslen <- nrow(comps)

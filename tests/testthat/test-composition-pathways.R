@@ -59,3 +59,15 @@ test_that("GSEA and ORA name the directions, and use the samples of the comparis
   expect_equal(scDAPP:::.comparisons_in(old)$up_label, "Drug_KO")
   view <- scDAPP:::.view_from_table(scDAPP:::.comparisons_in(old), md); expect_setequal(view$samples$Code, md$Code[md$Genotype == "KO"])
 })
+
+test_that("no PDF of pathway plots is without pages, also in single-cell mode, which has no sample heatmaps", {
+  pages <- function(de, padj = 0.05) {
+    dir <- out_dir(); quiet(pathwayanalysis_crosscondition_module(de, sim_pathways(), md, pwaycats = "SIM", outdir_int = dir, pathway_padj_thres = padj))
+    f <- list.files(dir, "\\.pdf$", recursive = TRUE, full.names = TRUE)
+    n <- vapply(f, function(x) sum(grepl("/Type /Page ", readLines(x, warn = FALSE), fixed = TRUE, useBytes = TRUE)), 1L, USE.NAMES = FALSE); stats::setNames(n, sub("\\.pdf$", "", basename(f)))
+  }
+  two <- data.frame(c0 = "Vehicle_KO", c1 = "Drug_KO")
+  bulk <- pages(run_de(obj, md, two)); expect_setequal(names(bulk), c("SummaryDotPlots", "LeadingEdgeMeanHeatmaps")); expect_true(all(bulk > 0))
+  cells <- pages(run_de(obj, md, two, "wilcox")); expect_named(cells, "SummaryDotPlots"); expect_gt(cells, 0)
+  expect_length(pages(run_de(obj, md, two), padj = 0), 0)   # nothing enriched
+})

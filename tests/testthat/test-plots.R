@@ -95,3 +95,10 @@ test_that("pathway names keep their row, and get smaller when there are too many
   size <- function(p) p$theme$axis.text.y$size; expect_equal(size(few), 8); expect_lt(size(many), 7); expect_equal(few$labels$subtitle, "label\nformula: ~ Condition")
   for (p in list(few, many)) { expect_equal(gsub("[ \n]", "_", as.character(p$data$pathway)), p$data$pathway_id); expect_equal(rev(levels(p$data$pathway)), as.character(p$data$pathway)) }   # highest NES on top
 })
+
+test_that("composition heatmaps grow with the number of clusters and long sample names, and numbers fit their cells", {
+  tab <- function(clusters, letters) matrix(0.25, clusters, 24, dimnames = list(NULL, paste0(strrep("s", letters - 2), 10:33))); h <- scDAPP:::.composition_fig_height
+  expect_equal(h(tab(7, 10)), 7); expect_equal(h(NULL), 7); expect_gt(h(tab(30, 10)), 8); expect_gt(h(tab(18, 42)), h(tab(18, 10)) + 2); expect_equal(h(tab(200, 42)), 20)
+  size <- function(w, h) { grDevices::pdf(NULL, 7, 7); on.exit(grDevices::dev.off()); scDAPP:::.write_in_cells(matrix(0.25))(1, 1, grid::unit(0.5, "npc"), grid::unit(0.5, "npc"), grid::unit(w, "points"), grid::unit(h, "points"), "white")$gp$fontsize }
+  expect_equal(size(50, 30), 10); expect_equal(size(14.7, 30), 7); expect_equal(size(50, 5.5), 5)
+})
