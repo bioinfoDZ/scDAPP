@@ -158,6 +158,42 @@
   sort(unlist(pick, use.names = FALSE))
 }
 
+# Break long text into more lines so that a plot does not cut it off. Lines break at spaces, or after
+# "_" when one name is longer than a line. Returns the lines of all of x.
+.wrap_text <- function(x, width) {
+  break_after <- function(text, end) {
+    lines <- character()
+    for (piece in regmatches(text, gregexpr(paste0("[^", end, "]*", end, "+|[^", end, "]+$"), text))[[1]]) {
+      last <- length(lines)
+      if (last && nchar(trimws(paste0(lines[last], piece))) <= width) lines[last] <- paste0(lines[last], piece) else lines <- c(lines, piece)
+    }
+    trimws(lines)
+  }
+  for (end in c(" ", "_")) x <- unlist(lapply(as.character(x), function(line) if (nchar(line) > width) break_after(line, end) else line))
+  x
+}
+
+# The same as one string, for a title. NULL stays NULL: no title.
+.wrap_title <- function(x, width) if (length(x)) paste(.wrap_text(x, width), collapse = "\n")
+
+# The angle for group names above the columns of a heatmap: 0 if they fit side by side, otherwise 45,
+# as in the other heatmaps. inches is the width of the heatmap, about 4 on a page of 7 with gene names and a legend.
+# A letter is about a tenth of an inch wide.
+.group_name_rot <- function(group, inches = 4) {
+  n <- table(factor(group))
+  middle <- (cumsum(n) - n / 2) / sum(n) * inches
+  half <- (nchar(names(n)) + 1) / 20
+  if (any(diff(middle) < half[-1] + half[-length(half)])) 45 else 0
+}
+
+# Colors for a heatmap of scaled values, with white at zero. By default the white point moves when most
+# values have the same sign. If nearly all values are close to zero, colors still reach at least 2.
+.colors_around_zero <- function(mat) {
+  size <- abs(mat)
+  limit <- if (length(unique(c(mat))) < 100) max(size) else max(stats::quantile(size, 0.99), min(2, max(size)))
+  if (limit > 0) circlize::colorRamp2(c(-limit, 0, limit), c("blue", "#EEEEEE", "red"))
+}
+
 # What positive and negative mean in this comparison, as a sentence for the report.
 .direction_text <- function(row, what = "expression") {
   view <- row$view

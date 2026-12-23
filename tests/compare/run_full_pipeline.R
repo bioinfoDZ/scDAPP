@@ -4,6 +4,7 @@
 #     Rscript tests/compare/run_full_pipeline.R <outdir> [comps.csv or inputs.R] [DE_test]
 #
 # inputs.R defines sample_metadata and comps as data frames, and may set run_MILO.
+# SCDAPP_INTEGRATION (default RISC) and SCDAPP_WORKERS (default 6) can be set in the environment.
 #
 # Whichever scDAPP is first on the library path is used, and R_LIBS also reaches the
 # parallel workers. PCs and resolution are fixed, because the comparison code does not
@@ -20,7 +21,7 @@ outdir <- normalizePath(outdir)
 
 suppressPackageStartupMessages(library(scDAPP))
 cat("scDAPP from:", find.package("scDAPP"), "\n")
-scDAPP::attach_scDAPP_pipeline_libraries(load_risc = TRUE, quietly = TRUE)
+scDAPP::attach_scDAPP_pipeline_libraries(load_risc = Sys.getenv("SCDAPP_INTEGRATION", "RISC") == "RISC", quietly = TRUE)
 
 DE_test <- if (length(args) >= 3 && nzchar(args[3])) args[3] else "EdgeR-LRT"
 sample_metadata <- file.path(data, "interaction_min8_GeneSymbols", "sample_metadata.csv")
@@ -48,9 +49,9 @@ res <- tryCatch({
     use_labeltransfer = TRUE,
     refdatapath = file.path(ref, "LabelTransferRef_SCTnormalized.rds"),
     m_reference = file.path(ref, "LabelTransferRefMarkers.rds"),
-    pcs_int = 30, res_int = 0.5, integration_method = "RISC",
+    pcs_int = 30, res_int = 0.5, integration_method = Sys.getenv("SCDAPP_INTEGRATION", "RISC"),
     Pseudobulk_mode = !DE_test %in% c("wilcox", "wilcox_limma", "t", "MAST", "LR"),
-    DE_test = DE_test, species = "Homo sapiens", workernum = 6L,
+    DE_test = DE_test, species = "Homo sapiens", workernum = as.integer(Sys.getenv("SCDAPP_WORKERS", "6")),
     run_ORA = TRUE, run_MILO = run_MILO, title = "scDAPP test run", author = "test"
   )
   "ok"

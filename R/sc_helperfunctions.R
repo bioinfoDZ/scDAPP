@@ -243,6 +243,7 @@ twt_colored_heatmap <- function(labelsdf,
     column_title = panel_title,
     column_names_gp = grid::gpar(fontsize = xaxis.fontsize),
     column_names_rot = xaxis.rotate_angle,
+    column_names_max_height = grid::unit(20, "cm"),   # the default of 6 cm cuts off long sample names
     cluster_columns = xaxis.cluster,
     row_names_side = "left",
     row_title = yaxis.title,

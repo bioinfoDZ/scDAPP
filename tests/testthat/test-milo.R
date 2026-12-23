@@ -21,6 +21,9 @@ test_that("every contrast is tested, in the right direction and in log2", {
   expect_equal(got$interaction$da$PValue, got$interaction_C$da$PValue, tolerance = 1e-3)
   expect_equal(got$drug_WT$description, "Drug vs Vehicle, in Genotype = WT (baseline)")
   expect_equal(unique(got$interaction$da[c("up_label", "down_label")]), data.frame(up_label = "Up", down_label = "Down"), check.attributes = FALSE)
+  # An increase has the same color in both plots
+  color <- function(plot, kind) plot$scales$get_scales(kind)$map(c(-1, 1), limits = c(-1, 1))
+  expect_equal(color(got$drug_KO$graph, "fill"), color(got$drug_KO$beeswarm, "colour")); expect_equal(color(got$drug_KO$graph, "fill"), c("#2166AC", "#B2182B"))
 })
 
 test_that("weights are written out for limma", {

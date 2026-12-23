@@ -169,8 +169,9 @@
   )
 }
 
-.milo_lfc_color_scale <- function() {
+.milo_lfc_color_scale <- function(aesthetics = "colour") {
   ggplot2::scale_color_gradient2(
+    aesthetics = aesthetics,
     low = "#2166AC",
     mid = "white",
     high = "#B2182B",
@@ -627,13 +628,14 @@ milo_neighbourhood_da_module <- function(
         da_plot$cluster,
         levels = .milo_cluster_level_order(da_plot$cluster)
       )
+      lab_title <- .wrap_title(lab, 28)
       beeswarm <- tryCatch(
         miloR::plotDAbeeswarm(da_plot, group.by = "cluster", alpha = spatial_fdr) +
           .milo_lfc_color_scale() +
           ggplot2::labs(
             x = "Integrated cluster",
             y = "Log fold change",
-            title = lab
+            title = lab_title
           ) +
           ggplot2::guides(
             color = ggplot2::guide_colorbar(title = "Log fold change")
@@ -649,24 +651,26 @@ milo_neighbourhood_da_module <- function(
             ggplot2::labs(
               x = "Log fold change",
               y = "Integrated cluster",
-              title = lab
+              title = lab_title
             ) +
             ggplot2::theme_classic()
         }
       )
       milo_plot <- miloR::buildNhoodGraph(milo)
+      # Milo's own colors for this graph are the other way round: blue for an increase
       graph <- miloR::plotNhoodGraphDA(milo_plot, da_plot, alpha = spatial_fdr) +
-        ggplot2::ggtitle(lab)
+        .milo_lfc_color_scale("fill") +
+        ggplot2::ggtitle(lab_title)
       ma <- miloR::plotNhoodMA(da_plot, alpha = spatial_fdr) +
-        ggplot2::ggtitle(lab)
+        ggplot2::ggtitle(lab_title)
 
       labelsdf <- .milo_top_labels(milo, grouping_variable, da_top$Nhood)
       alluvial <- NULL
       twt <- NULL
       if (nrow(labelsdf) > 0L && length(unique(labelsdf$Nhood)) >= 1L) {
         alluvial <- alluvialplot(labelsdf) +
-          ggplot2::ggtitle(paste0(lab, " (top neighborhoods)"))
-        twt <- twt_colored_heatmap(labelsdf, title = paste0(lab, " (top neighborhoods)"))
+          ggplot2::ggtitle(paste0(lab_title, " (top neighborhoods)"))
+        twt <- twt_colored_heatmap(labelsdf, title = paste0(lab_title, " (top neighborhoods)"))
       }
 
       utils::write.csv(da, file.path(comp_dir, "da_results.csv"), row.names = FALSE)

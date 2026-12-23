@@ -34,6 +34,10 @@ params:
   overflow-x: auto;
   max-width: 100%;
 }
+/* Break long comparison names instead of cutting them off. */
+.tocify-item {
+  overflow-wrap: anywhere;
+}
 ```
 
 ```{r setup, echo=FALSE, message=FALSE}
@@ -161,7 +165,7 @@ if (is.null(milo)) {
 
 # Pathways
 
-```{r pathways, results='asis', fig.width=9, fig.height=7}
+```{r pathways, results='asis', fig.width=8, fig.height=9}
 pw <- report$pathways
 if (is.null(pw)) {
   cat("Pathway analysis was not run.\n")

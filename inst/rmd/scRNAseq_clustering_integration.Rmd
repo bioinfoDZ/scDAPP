@@ -69,7 +69,7 @@ author: "`r params$author`"
 ```{css toc-float-horizontal, echo=FALSE}
 /* Keep the floating TOC in the left column: stick on vertical scroll, not on
    horizontal pan. Overrides jquery.tocify's position:fixed. Keep in sync with
-   tests/TEST_OUTPUTS/toc_float_layout_smoke/toc_float_layout_smoke.Rmd */
+   tests/private/TEST_OUTPUTS/toc_float_layout_smoke/toc_float_layout_smoke.Rmd */
 @media (min-width: 768px) {
   /* Stretch the TOC column to the content height so position:sticky can pin. */
   .container-fluid.main-container > .row {
@@ -88,6 +88,10 @@ author: "`r params$author`"
 .toc-content {
   overflow-x: auto;
   max-width: 100%;
+}
+/* Break long comparison names instead of cutting them off. */
+.tocify-item {
+  overflow-wrap: anywhere;
 }
 ```
 
@@ -3445,7 +3449,8 @@ int_fig <- list(
   vln = list(width = 10, height = 8),
   alluvial = list(width = 8, height = 6),
   alluvial_sample = list(width = 7, height = 5.5),
-  twt = list(width = 7, height = 6)
+  twt = list(width = 7, height = 6),
+  twt_sample = list(width = 7, height = 6)
 )
 if (!is.null(int_auto_selection)) {
   stab_mod <- scDAPP::integration_stability_plots_module(
@@ -3815,7 +3820,9 @@ int_fig <- list(
     height = min(12, max(6, 4 * .int_split_nrow))
   ),
   alluvial_sample = list(width = 7, height = 5.5),
-  twt = list(width = 7, height = 6)
+  twt = list(width = 7, height = 6),
+  # Sample names stand upright below this table, about 11 letters to an inch
+  twt_sample = list(width = 7, height = min(14, max(6, 4 + max(nchar(as.character(mdint$Code))) / 11)))
 )
 
 
@@ -4055,7 +4062,7 @@ twt_samp_to_clust_list <- lapply(levels(sample_metadata$Condition), function(con
   
   md <- mdint[mdint$Condition == cond,]
   labelsdf <- md[,c("Code", clustname)]
-  twt_colored_heatmap(labelsdf, title = cond)
+  twt_colored_heatmap(labelsdf, title = cond, xaxis.rotate_angle = 90)
   
 })
 names(twt_samp_to_clust_list) <- levels(sample_metadata$Condition)
@@ -4564,7 +4571,7 @@ This alluvial plot allows us to see the contribution of each sample to each clus
 print(summaryplots_integrated$ap_samp_to_clust)
 ```
 
-```{r summaryplots_int_print_twt_samp, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$twt$width, fig.height=int_fig$twt$height}
+```{r summaryplots_int_print_twt_samp, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$twt_sample$width, fig.height=int_fig$twt_sample$height}
 cat('
 ## Two-way table heatmaps: samples vs integrated clusters
 
@@ -5750,7 +5757,9 @@ DEplots_comps <- lapply(compslen, function(compidx){
           cluster_row_slices = FALSE, cluster_rows = FALSE,
           show_row_names = nrow(mat) <= 50,
           name = heat_name,
+          col = if (ncol(mat) >= 2L) scDAPP:::.colors_around_zero(mat),
           column_split = if (nlevels(droplevels(mdclust$Group)) > 1L) droplevels(mdclust$Group),
+          column_title_rot = scDAPP:::.group_name_rot(mdclust$Group),
           row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
           border_gp = gpar(col = "black", lwd = 1)
         )
@@ -5758,7 +5767,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
         hm_de_clust <- invisible(
           draw(
             hm_de_clust,
-            column_title = paste0(lab, "\n", str_to_title(cluster)),
+            column_title = scDAPP:::.wrap_title(c(lab, str_to_title(cluster)), 50),
             row_title = "Log Fold Change Sign"
           )
         )
@@ -5826,7 +5835,10 @@ DEplots_comps <- lapply(compslen, function(compidx){
               cluster_row_slices = FALSE, cluster_rows = FALSE,
               show_row_names = nrow(avgmat) <= 50,
               name = heat_name,
+              col = if (ncol(avgmat) >= 2L) scDAPP:::.colors_around_zero(avgmat),
+              column_names_max_height = unit(20, "cm"),
               column_split = condition_vector_ordering,
+              column_title_rot = scDAPP:::.group_name_rot(condition_vector_ordering),
               row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
               border_gp = gpar(col = "black", lwd = 1)
             )
@@ -5834,7 +5846,7 @@ DEplots_comps <- lapply(compslen, function(compidx){
             hm_de_clust_pb <- invisible(
               draw(
                 hm_de_clust_pb,
-                column_title = paste0(lab, "\n", str_to_title(cluster)),
+                column_title = scDAPP:::.wrap_title(c(lab, str_to_title(cluster)), 50),
                 row_title = "Log Fold Change Sign"
               )
             )

@@ -466,10 +466,10 @@ plot_crosscondition_deg_barplot <- function(numdegs,
       name = if (groups) "Higher in" else "Direction"
     ) +
     ggplot2::labs(
-      title = title,
+      title = .wrap_title(title, 60),
       x = "Number of significant DEGs",
       y = NULL,
-      caption = paste0("Left (negative): ", higher, c0, "  |  Right (positive): ", higher, c1)
+      caption = .wrap_title(paste0("Left (negative): ", higher, c0, "  |  Right (positive): ", higher, c1), 85)
     ) +
     ggplot2::theme_linedraw() +
     ggplot2::theme(
@@ -686,15 +686,19 @@ plot_crosscondition_deg_dotplot <- function(sobj,
       midpoint = 0,
       name = "Average\nexpression"
     ) +
-    ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1)) +
+    ggplot2::theme(
+      axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5),
+      plot.title.position = "plot",
+      plot.caption.position = "plot"
+    ) +
     ggplot2::labs(
-      title = title,
+      title = .wrap_title(title, 50),
       x = "Gene",
       y = "Sample",
       caption = if (identical(c(c0, c1), c("Down", "Up"))) {
         "Top half: positive logFC (Up). Bottom half: negative logFC (Down)."
       } else {
-        paste0("Positive logFC genes higher in ", c1, "; negative logFC higher in ", c0)
+        .wrap_title(paste0("Positive logFC genes higher in ", c1, "; negative logFC higher in ", c0), 75)
       }
     )
 
@@ -893,7 +897,7 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
     cluster_row_slices = FALSE,
     show_column_names = TRUE,
     column_names_side = "bottom",
-    column_names_rot = 45,
+    column_names_rot = 90,
     column_names_gp = grid::gpar(fontsize = 8),
     show_row_names = isTRUE(show_names),
     row_names_gp = grid::gpar(fontsize = 7),
@@ -903,7 +907,7 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
     top_annotation = ha,
     border = TRUE,
     border_gp = grid::gpar(col = "black", lwd = 1),
-    column_title = paste(title_lines, collapse = "\n"),
+    column_title = .wrap_title(title_lines, 55),
     column_title_gp = grid::gpar(fontsize = 11, fontface = "bold"),
     heatmap_legend_param = list(
       title_gp = grid::gpar(fontsize = 9),
@@ -1691,6 +1695,8 @@ de_across_conditions_module <- function(sobjint,
     rect_gp = grid::gpar(col = "black", lwd = 0.1),
     border_gp = grid::gpar(col = "black", lwd = 1),
     column_split = column_split,
+    column_title_rot = if (is.null(column_split)) 0 else .group_name_rot(column_split),
+    column_names_max_height = grid::unit(20, "cm"),   # the default of 6 cm cuts off long sample names
     cluster_rows = FALSE,
     cluster_columns = FALSE,
     right_annotation = row_ha,
@@ -2577,9 +2583,15 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
   if (nrow(pos)) pos <- pos[order(-pos$NES, pos$pathway_id), , drop = FALSE]
   if (nrow(neg)) neg <- neg[order(-neg$NES, neg$pathway_id), , drop = FALSE]
   ord_ids <- c(pos$pathway_id, neg$pathway_id)
-  lab_map <- df[!duplicated(df$pathway_id), c("pathway_id", "pathway"), drop = FALSE]
-  labels <- lab_map$pathway[match(ord_ids, lab_map$pathway_id)]
-  df$pathway <- factor(df$pathway, levels = rev(unique(labels)))
+  # Make the names smaller until they do not overlap. Smaller names also fit more letters on a line. The
+  # axis is about 460 points high.
+  for (size in seq(8, 4.5, by = -0.5)) {
+    lines <- lapply(gsub("_", " ", ord_ids, fixed = TRUE), .wrap_text, width = round(35 * 8 / size))
+    height <- size * (0.9 + 0.85 * (lengths(lines) - 1))
+    if (all((height[-1] + height[-length(height)]) / 2 <= 460 / length(ord_ids))) break
+  }
+  labels <- vapply(lines, paste, "", collapse = "\n")
+  df$pathway <- factor(df$pathway_id, levels = rev(ord_ids), labels = rev(labels))
   df$cluster <- factor(df$cluster, levels = unique(as.character(df$cluster)))
   ggplot2::ggplot(df, ggplot2::aes(
     x = cluster, y = pathway, size = -log10(padj), col = NES
@@ -2588,7 +2600,8 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
     ggplot2::theme_linedraw() +
     ggplot2::theme(
       axis.text = ggplot2::element_text(size = 8),
-      axis.text.x = ggplot2::element_text(angle = 45, vjust = 1, hjust = 1)
+      axis.text.x = ggplot2::element_text(angle = 45, vjust = 1, hjust = 1),
+      axis.text.y = ggplot2::element_text(size = size, lineheight = 0.85)
     ) +
     ggplot2::scale_color_gradient2(
       low = "steelblue", high = "red", mid = "white", midpoint = 0,
@@ -2597,7 +2610,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
     ggplot2::scale_size(range = c(2, 6), name = "-log10(padj)") +
     ggplot2::xlab("Cluster") +
     ggplot2::ylab("") +
-    ggplot2::ggtitle(category, subtitle = subtitle)
+    ggplot2::ggtitle(category, subtitle = .wrap_title(strsplit(subtitle, "\n")[[1]], 50))
 }
 
 # One plot per direction. up and down are the names of the directions.
@@ -2758,15 +2771,14 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
   row_split <- factor(sgn, levels = intersect(c(1, -1), unique(sgn)))
   contrast <- as.character(contrast)[1]
   if (is.na(contrast) || !nzchar(contrast)) contrast <- "(not set)"
-  title <- paste(
-    c(
-      paste0(category, " | ", cluster),
-      label,
-      paste0("formula: ", as.character(formula)[1]),
-      paste0("contrast: ", contrast)
-    ),
-    collapse = "\n"
+  title_lines <- c(
+    paste0(category, " | ", cluster),
+    label,
+    paste0("formula: ", as.character(formula)[1]),
+    paste0("contrast: ", contrast)
   )
+  # Long names take two lines, so that they do not run under the legends
+  row_labels <- vapply(rownames(mat), .wrap_title, "", width = 45, USE.NAMES = FALSE)
   ht <- ComplexHeatmap::Heatmap(
     mat,
     name = "Scaled\nleading-edge\nmean",
@@ -2777,16 +2789,18 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
     cluster_row_slices = FALSE,
     column_split = column_split,
     show_column_names = TRUE,
-    column_names_rot = 45,
+    column_names_rot = 90,
     column_names_gp = grid::gpar(fontsize = 8),
     show_row_names = TRUE,
+    row_labels = row_labels,
     row_names_gp = grid::gpar(fontsize = 7),
+    row_names_max_width = grid::unit(20, "cm"),
     row_split = row_split,
     row_title = NULL,
     left_annotation = row_ha,
     top_annotation = top_ha,
     border = TRUE,
-    column_title = title,
+    column_title = .wrap_title(title_lines, 40),
     column_title_gp = grid::gpar(fontsize = 10, fontface = "bold")
   )
   lead_show <- vapply(rows$genes, function(genes) {
@@ -4017,6 +4031,8 @@ compositional_analysis_module <- function(sobjint,
                                       rect_gp = gpar(col = "black", lwd = 0.1),
                                       border_gp = gpar(col = "black", lwd = 1),
                                       column_split = sample_metadata$Condition,
+                                      column_title_rot = .group_name_rot(sample_metadata$Condition),
+                                      column_names_max_height = unit(20, "cm"),
                                       cluster_rows = T, cluster_columns = F,
                                       cell_fun = function(j, i, x, y, width, height, fill) {
                                         grid.text(sprintf("%.2f", proptab[i, j]), x, y, gp = gpar(fontsize = 10))

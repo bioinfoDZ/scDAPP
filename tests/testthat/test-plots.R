@@ -63,3 +63,35 @@ test_that("large heatmaps draw evenly spaced cells of every group and sample", {
   sample <- rep(1:10, each = 500); expect_setequal(sample[pick[pick <= 5000]], 1:10)
   expect_equal(scDAPP:::.cells_to_draw(group[4990:5030]), 1:41)
 })
+
+test_that("long titles and names break into lines instead of being cut off, and nothing is lost", {
+  wrap <- scDAPP:::.wrap_text; long <- "MILD_vs_SEV_in_Ja001E__formula_Severity_by_Batch"; contrast <- "contrast: (MILD_Ja001E - SEV_Ja001E) - (MILD_Ja005E - SEV_Ja005E)"
+  expect_equal(wrap(c("short", contrast), 40), c("short", "contrast: (MILD_Ja001E - SEV_Ja001E) -", "(MILD_Ja005E - SEV_Ja005E)"))   # at spaces, never inside a name that fits
+  expect_equal(paste(wrap(long, 40), collapse = ""), long); expect_lte(max(nchar(wrap(long, 40))), 41)
+  expect_equal(wrap(c("", "NoPlaceToBreakThisName"), 10), c("", "NoPlaceToBreakThisName")); expect_null(scDAPP:::.wrap_title(NULL, 10)); expect_equal(scDAPP:::.wrap_title(c("a b", "c"), 2), "a\nb\nc")
+  title <- function(p) max(nchar(strsplit(p, "\n")[[1]]))
+  de <- data.frame(gene_symbol = paste0("g", 1:4), logFC = c(2, 1, -1, -2), PValue = 0.01); for (s in base$Code) de[[paste0("rawcounts_", s)]] <- 1:4
+  expect_lte(title(plot_crosscondition_design_heatmaps(de, base, "~ Condition", contrast, long, "cluster_1")$all@column_title), 56)
+  dots <- plot_crosscondition_deg_dotplot(obj, paste0("g", 1:4), c0 = "Vehicle_WT", c1 = "Drug_KO", assay = "RNA", title = paste0(long, ": cluster_1"))
+  expect_lte(title(dots$labels$title), 51); expect_equal(gsub("\n", " ", dots$labels$title), paste0(long, ": cluster_1"))
+})
+
+test_that("group names tilt only when they would run into each other", {
+  rot <- function(...) { n <- c(...); scDAPP:::.group_name_rot(factor(rep(names(n), n), levels = c(names(n), "unused"))) }
+  expect_equal(rot(SEV_Ja005E = 300, MILD_Ja005E = 180, SEV_Ja001E = 340, MILD_Ja001E = 160), 45); expect_equal(rot("KO / Drug" = 2, "WT / Drug" = 2, "KO / Vehicle" = 2, "WT / Vehicle" = 2), 45)
+  expect_equal(rot(COVID_SEV = 700, COVID_MILD = 400), 0); expect_equal(rot(A = 5, B = 5, C = 5, D = 5), 0); expect_equal(rot(All = 5), 0)
+})
+
+test_that("heatmaps are white at zero, also when most values have the same sign", {
+  mostly_low <- matrix(c(rep(-0.5, 95), rep(4, 5)), 1); col <- scDAPP:::.colors_around_zero(mostly_low)
+  expect_equal(substr(col(0), 1, 7), "#EEEEEE"); expect_equal(substr(col(c(-9, 9)), 1, 7), c("#0000FF", "#FF0000")); expect_null(scDAPP:::.colors_around_zero(matrix(0, 2, 2)))
+  sparse <- matrix(c(rep(-0.05, 19800), seq(1, 5, length.out = 200)), 2); red <- function(x) col2rgb(scDAPP:::.colors_around_zero(sparse)(x))["red", 1]; expect_gt(red(-0.05), 220)   # the background stays pale
+  set.seed(1); even <- matrix(rnorm(500), 10); expect_equal(scDAPP:::.colors_around_zero(even)(even), ComplexHeatmap::Heatmap(even)@matrix_color_mapping@col_fun(even))   # as before for the others
+})
+
+test_that("pathway names keep their row, and get smaller when there are too many for the page", {
+  rows <- function(n) data.frame(pathway_id = sprintf("REACTOME_PATHWAY_%02d_WITH_A_LONG_NAME_THAT_TAKES_MORE_THAN_ONE_LINE", seq_len(n)), pathway = "old", NES = seq(2, -2, length.out = n), padj = 0.01, cluster = "cluster_1")
+  few <- scDAPP:::.pathway_summary_dotplot(rows(5), "R", "label\nformula: ~ Condition"); many <- scDAPP:::.pathway_summary_dotplot(rows(45), "R", "label")
+  size <- function(p) p$theme$axis.text.y$size; expect_equal(size(few), 8); expect_lt(size(many), 7); expect_equal(few$labels$subtitle, "label\nformula: ~ Condition")
+  for (p in list(few, many)) { expect_equal(gsub("[ \n]", "_", as.character(p$data$pathway)), p$data$pathway_id); expect_equal(rev(levels(p$data$pathway)), as.character(p$data$pathway)) }   # highest NES on top
+})
