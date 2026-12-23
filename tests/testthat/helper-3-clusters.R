@@ -14,15 +14,8 @@ cl_comps <- data.frame(
 )
 cl_truth <- list(A = c(drug_WT = 1, KO_in_vehicle = 0, interaction = 1.5, drug_KO = 2.5, average = 1.75, interaction_C = 1.5, drug_KO_C = 2.5),
               B = c(drug_WT = 0, KO_in_vehicle = -1.5, interaction = 0, drug_KO = 0, average = 0, interaction_C = 0, drug_KO_C = 0))
-# centered: compare after subtracting the median of the genes that do not change. Dream needs this,
-# because the package gives it counts without TMM normalization, which shifts every logFC.
-expect_truth <- function(de, centered = FALSE) {
+expect_truth <- function(de) {
   lfc <- set_lfc(de, c("A", "B"))
-  if (centered) {
-    flat <- de[!de$gene_symbol %in% unlist(sim_sets()[c("A", "B")]), ]
-    shift <- tapply(flat$logFC, paste(flat$label, flat$cluster), stats::median)
-    lfc$logFC <- lfc$logFC - shift[paste(lfc$label, lfc$cluster)]
-  }
   expect_lt(max(abs(lfc$logFC - mapply(function(s, l) cl_truth[[s]][[l]], lfc$set, lfc$label))), 0.6)
 }
 same_results <- function(de, a, b) {

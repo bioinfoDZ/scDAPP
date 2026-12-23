@@ -40,9 +40,11 @@
     contrasts <- vapply(rows[possible], function(row) .translate_contrast(row$weights, design, columns), numeric(ncol(columns)))
     contrasts <- matrix(contrasts, ncol(columns), dimnames = list(colnames(columns), paste0("contrast_", possible)))
     cores <- .dream_bpparam(workernum)
-    counts <- variancePartition::voomWithDreamWeights(gem, formula, coldata, BPPARAM = cores)
-    fit <- variancePartition::eBayes(variancePartition::dream(counts, formula, coldata, L = contrasts, BPPARAM = cores))
+    # Dream takes its library sizes from this object, with the TMM factors. From a plain matrix it
+    # would use only the totals, and a few strongly changed genes would shift all the others.
     y <- edgeR::calcNormFactors(edgeR::DGEList(counts = gem))
+    counts <- variancePartition::voomWithDreamWeights(y, formula, coldata, BPPARAM = cores)
+    fit <- variancePartition::eBayes(variancePartition::dream(counts, formula, coldata, L = contrasts, BPPARAM = cores))
     return(list(type = "dream", fit = fit, weights = weights, normalized = edgeR::cpm(y), raw = gem))
   }
 
