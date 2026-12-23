@@ -460,8 +460,10 @@ plot_crosscondition_deg_barplot <- function(numdegs,
     ggplot2::geom_vline(xintercept = 0, color = "grey30", linewidth = 0.4) +
     ggplot2::scale_x_continuous(
       labels = function(x) abs(x),
+      breaks = function(limits) unique(round(pretty(limits))),   # genes are whole numbers
       expand = ggplot2::expansion(mult = c(0.05, 0.05))
     ) +
+    ggplot2::expand_limits(x = c(-1, 1)) +   # an axis also when there are no DEGs at all
     ggplot2::scale_y_discrete(limits = rev(cluster_levels)) +
     ggplot2::scale_fill_manual(
       values = fill_vals,

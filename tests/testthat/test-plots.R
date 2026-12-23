@@ -47,6 +47,8 @@ test_that("the DEG bar plot names groups, or Up and Down", {
   two <- plot_crosscondition_deg_barplot(n("WT", "KO"), "WT", "KO"); ud <- plot_crosscondition_deg_barplot(n("Down", "Up"), "Down", "Up")
   expect_equal(two$labels$caption, "Left (negative): higher in WT  |  Right (positive): higher in KO"); expect_equal(ud$labels$caption, "Left (negative): Down  |  Right (positive): Up")
   expect_equal(ggplot2::layer_data(ud)$fill, ggplot2::layer_data(two)$fill)
+  axis <- function(down, up) { x <- ggplot2::ggplot_build(plot_crosscondition_deg_barplot(matrix(c(down, up), 1, dimnames = list("cluster_1", c("Down", "Up"))), "Down", "Up"))$layout$panel_params[[1]]$x$breaks; x[!is.na(x)] }
+  for (n in list(c(0, 0), c(0, 1), c(2, 1), c(140, 30))) { x <- axis(n[1], n[2]); expect_gt(length(x), 1); expect_equal(x, round(x)); expect_true(0 %in% x) }   # whole genes, also when there are none
 })
 
 test_that("the report says what positive and negative mean", {
