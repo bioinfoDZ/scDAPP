@@ -34,3 +34,11 @@ test_that("genes that do not change stay near zero when others change a lot, as 
   expect_lt(called(dream), called(edger) + 0.1)
   expect_lt(abs(mean(dream$logFC[dream$gene_symbol %in% up]) - 3), 0.3)
 })
+
+test_that("the workers of Dream do not get a copy of the report", {
+  # knitr keeps the environment of the report in options(), and BiocParallel sends options() to every worker by default
+  old <- options(rlang_trace_top_env = local({ big <- numeric(5e6); environment() })); on.exit(options(old))   # 38 MB
+  received <- function(p) max(unlist(BiocParallel::bplapply(1:2, `environment<-`(function(i) length(serialize(options(), NULL)), globalenv()), BPPARAM = p)))
+  expect_lt(received(scDAPP:::.dream_bpparam(2L)), 1e6); expect_gt(received(BiocParallel::SnowParam(2)), 3e7)
+  expect_s4_class(scDAPP:::.dream_bpparam(1L), "SerialParam")
+})

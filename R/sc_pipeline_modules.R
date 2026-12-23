@@ -113,7 +113,9 @@
   if (is.na(workernum) || workernum <= 1L) {
     return(BiocParallel::SerialParam())
   }
-  BiocParallel::SnowParam(workers = workernum)
+  # Without the options of this session. While a report is rendered, one of them (rlang_trace_top_env)
+  # is the environment of the report, and every worker would get a copy of all its Seurat objects.
+  BiocParallel::SnowParam(workers = workernum, exportglobals = FALSE)
 }
 
 # TRUE when fixed design is only ~ Condition (simple propeller).
