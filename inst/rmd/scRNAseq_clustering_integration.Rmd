@@ -6231,6 +6231,9 @@ To ensure the differential expression results are robust, it is helpful to inspe
   }
   
   cat(plotlab)
+  if (!length(deplotlist$cluster_de_heatmap_l)) {
+    cat("\n\nNo cluster had significant DEGs in this comparison, so there are no heatmaps.\n\n")
+  }
   
   cluster_de_heatmap_l <- deplotlist$cluster_de_heatmap_l
   cluster_de_dotplot_l <- deplotlist$cluster_de_dotplot_l

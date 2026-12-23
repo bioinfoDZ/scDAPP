@@ -4,7 +4,8 @@
 #     Rscript tests/compare/run_full_pipeline.R <outdir> [comps.csv or inputs.R] [DE_test]
 #
 # inputs.R defines sample_metadata and comps as data frames, and may set run_MILO.
-# SCDAPP_INTEGRATION (default RISC) and SCDAPP_WORKERS (default 6) can be set in the environment.
+# SCDAPP_INTEGRATION (default RISC), SCDAPP_WORKERS (default 6) and SCDAPP_PADJ (the DEG cutoff) can be
+# set in the environment. SCDAPP_PADJ=0 gives a report without any DEGs.
 #
 # Whichever scDAPP is first on the library path is used, and R_LIBS also reaches the
 # parallel workers. PCs and resolution are fixed, because the comparison code does not
@@ -51,7 +52,8 @@ res <- tryCatch({
     m_reference = file.path(ref, "LabelTransferRefMarkers.rds"),
     pcs_int = 30, res_int = 0.5, integration_method = Sys.getenv("SCDAPP_INTEGRATION", "RISC"),
     Pseudobulk_mode = !DE_test %in% c("wilcox", "wilcox_limma", "t", "MAST", "LR"),
-    DE_test = DE_test, species = "Homo sapiens", workernum = as.integer(Sys.getenv("SCDAPP_WORKERS", "6")),
+    DE_test = DE_test, crossconditionDE_padj_thres = if (nzchar(Sys.getenv("SCDAPP_PADJ"))) as.numeric(Sys.getenv("SCDAPP_PADJ")),
+    species = "Homo sapiens", workernum = as.integer(Sys.getenv("SCDAPP_WORKERS", "6")),
     run_ORA = TRUE, run_MILO = run_MILO, title = "scDAPP test run", author = "test"
   )
   "ok"
