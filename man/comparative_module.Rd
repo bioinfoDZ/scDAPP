@@ -32,7 +32,7 @@ comparative_module(
 used when present. Otherwise \code{sample_column} and \code{condition_column}
 are copied onto those names.}
 
-\item{comps}{Comparison table with \code{c0} and \code{c1}. See \code{normalize_comps()}.}
+\item{comps}{Comparison table. See \code{preflight_comparisons()}.}
 
 \item{outdir}{Output directory for the comparative run and HTML report.}
 

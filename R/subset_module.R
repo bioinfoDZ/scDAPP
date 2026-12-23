@@ -133,19 +133,9 @@
   list(obj = .apply_sample_metadata(obj, md), sample_metadata = md)
 }
 
-.subset_check_comps <- function(sample_metadata, comps) {
-  comps <- normalize_comps(comps)
-  need <- unique(c(as.character(comps$c0), as.character(comps$c1)))
-  have <- unique(as.character(sample_metadata$Condition))
-  miss <- setdiff(need, have)
-  if (length(miss)) {
-    stop(
-      "Subset does not contain comps condition levels: ",
-      paste(miss, collapse = ", "),
-      call. = FALSE
-    )
-  }
-  comps
+# A comparison can lose its groups when samples drop out of the subset.
+.subset_check_comps <- function(sample_metadata, comps, Pseudobulk_mode) {
+  .resolve_comparisons(.as_input_table(comps, "comps"), sample_metadata, isTRUE(Pseudobulk_mode))$comps
 }
 
 .subset_pc_cap <- function(n_cells, n_features = NULL) {
@@ -760,7 +750,7 @@
 #' @param sample_metadata Sample table. \code{Code} and \code{Condition} are
 #'   used when present. Otherwise \code{sample_column} and \code{condition_column}
 #'   are copied onto those names.
-#' @param comps Comparison table with \code{c0} and \code{c1}. See \code{normalize_comps()}.
+#' @param comps Comparison table. See \code{preflight_comparisons()}.
 #' @param outdir Output directory for the subset run and HTML report.
 #' @param clusters Cluster ids to keep, matched to \code{cluster_column}.
 #' @param cells Cell names or \code{Barcode} values to keep. A \code{Barcode} found
@@ -877,7 +867,7 @@ subset_module <- function(
   filtered <- .subset_filter_metadata(obj, sample_metadata)
   obj <- filtered$obj
   sample_metadata <- filtered$sample_metadata
-  comps <- .subset_check_comps(sample_metadata, comps)
+  comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
   if (verbose) {
     message(
       "Subset: ", ncol(obj), " cells, ",
@@ -937,7 +927,7 @@ subset_module <- function(
   } else {
     split <- .subset_split_samples(obj, sample_metadata)
     sample_metadata <- split$sample_metadata
-    comps <- .subset_check_comps(sample_metadata, comps)
+    comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
     pc_grid <- .subset_reintegrate_pc_grid(obj, pcs_int, stability_sweep_maxPCs)
     outdir_int <- file.path(outdir, "reintegration")
     outdir_indi <- file.path(outdir, "individual")

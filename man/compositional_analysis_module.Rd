@@ -11,14 +11,13 @@ compositional_analysis_module(
   outdir_int,
   grouping_variable,
   compositional_test,
-  fill_barplots,
-  DE_test = "EdgeR-LRT"
+  fill_barplots
 )
 }
 \arguments{
 \item{sobjint}{integrated Seurat object. Metadata should have two columns: "Condition" corresponding to the A vs B conditions to compare across, and "Code" corresponding to sample / replicate names. A third column for clusters or celltypes should also be in the metadata and the name of that column will be passed to the \code{grouping_variable} parameter.}
 
-\item{comps}{data.frame with c0 (reference), c1 (test), and optional formula, contrast, label columns. See \code{normalize_comps()}. A blank label is filled from the row and is not used in the model. Duplicate labels stop preflight. Formulas with \code{(1|var)} enable paired / blocked propeller.}
+\item{comps}{data.frame with one comparison per row, as in \code{de_across_conditions_module()}. Formulas with \code{(1|var)} enable paired / blocked propeller.}
 
 \item{sample_metadata}{data.frame with Sample, Condition, Code, and any covariates (including random-effect block columns) in \code{comps$formula}.}
 
@@ -29,8 +28,6 @@ compositional_analysis_module(
 \item{compositional_test}{string, which test to use, either "propeller" or "chisq"; will use chisq if not set and issue a warning}
 
 \item{fill_barplots}{T/F, whether to "fill" the annotation barplots on the side of the heatmap, normalizing to 1; default = T}
-
-\item{DE_test}{string, same as pipeline DE_test. Default \code{"EdgeR-LRT"}.}
 }
 \value{
 A list with \code{composition_results} (flat data.frame: one row per cluster x comparison),
@@ -67,8 +64,7 @@ comps,
 sample_metadata,
 outdir_int,
 grouping_variable,
-compositional_test = 'propeller',
-DE_test = 'EdgeR-LRT')
+compositional_test = 'propeller')
 
 # Flat table for one comparison:
 subset(comp_result$composition_results, label == "KO1_vs_Control")

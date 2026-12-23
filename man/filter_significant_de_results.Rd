@@ -13,7 +13,8 @@ filter_significant_de_results(df, padj_thres, lfc_thres, min_pct)
 
 \item{lfc_thres}{absolute logFC threshold (strict \code{>}).}
 
-\item{min_pct}{minimum \code{pct.1} (up) or \code{pct.2} (down) threshold (strict \code{>}).}
+\item{min_pct}{minimum \code{pct.1} (up) or \code{pct.2} (down) threshold (strict \code{>}).
+Comparisons without two sides use \code{pct.max}.}
 }
 \value{
 Subset of \code{df} with only significant DEG rows.

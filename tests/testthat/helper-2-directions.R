@@ -17,14 +17,14 @@ check_directions <- function(test, comps = dir_comps) {
   md <- dir_md; obj <- dir_object()
   de <- run_de(obj, md, comps, test)
   lfc <- set_lfc(de)
-  expect_setequal(unique(lfc$label), normalize_comps(comps)$label)
+  expect_setequal(unique(lfc$label), normalize_comps(comps, dir_md)$label)
   for (i in seq_len(nrow(lfc))) {
     want <- expected(lfc$label[i])[[lfc$set[i]]]
     expect_lt(abs(lfc$logFC[i] - want), if (test == "wilcox") 1.1 else 0.6)
     if (want != 0) expect_equal(sign(lfc$logFC[i]), sign(want))
   }
   # Each comparison starts its own workers, so the other tests check one row that has both directions
-  if (test != "EdgeR-LRT") { comps <- comps[1, ]; de <- de[de$label == normalize_comps(comps)$label, ] }
+  if (test != "EdgeR-LRT") { comps <- comps[1, ]; de <- de[de$label == normalize_comps(comps, dir_md)$label, ] }
   dir <- out_dir()
   gsea <- quiet(pathwayanalysis_crosscondition_module(de, sim_pathways(), md, comps, 0.05, "SIM", 1L, dir))$pathway_results
   ora <- quiet(ORA_crosscondition_module(de, sim_pathways(), md, comps, 0.1, 0, 0.1, 0.05, "SIM", 1L, dir))

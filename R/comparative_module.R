@@ -21,21 +21,13 @@
 ) {
   if (verbose) message("Composition")
   comp_test <- if (isTRUE(Pseudobulk_mode)) "propeller" else "chisq"
-  comp_de_test <- if (!is.null(DE_test)) {
-    DE_test
-  } else if (isTRUE(Pseudobulk_mode)) {
-    "EdgeR-LRT"
-  } else {
-    "wilcox"
-  }
   composition <- compositional_analysis_module(
     sobjint = obj,
     comps = comps,
     sample_metadata = sample_metadata,
     outdir_int = outdir,
     grouping_variable = grouping_variable,
-    compositional_test = comp_test,
-    DE_test = comp_de_test
+    compositional_test = comp_test
   )
 
   if (verbose) message("Differential expression")
@@ -124,8 +116,7 @@
       outdir_int = outdir,
       grouping_variable = grouping_variable,
       cluster_reduction = cfg$cluster_reduction,
-      umap_reduction = cfg$umap_reduction,
-      DE_test = comp_de_test
+      umap_reduction = cfg$umap_reduction
     )
     if (!is.null(milo_d) && !is.na(suppressWarnings(as.integer(milo_d)[1]))) {
       milo_args$d <- as.integer(milo_d)[1]
@@ -164,7 +155,7 @@
 #' @param sample_metadata Sample table. \code{Code} and \code{Condition} are
 #'   used when present. Otherwise \code{sample_column} and \code{condition_column}
 #'   are copied onto those names.
-#' @param comps Comparison table with \code{c0} and \code{c1}. See \code{normalize_comps()}.
+#' @param comps Comparison table. See \code{preflight_comparisons()}.
 #' @param outdir Output directory for the comparative run and HTML report.
 #' @param grouping_variable Metadata column that defines the groups, such as
 #'   called cell types. Results are computed within each level of this column.
@@ -255,7 +246,7 @@ comparative_module <- function(
   filtered <- .subset_filter_metadata(obj, sample_metadata)
   obj <- filtered$obj
   sample_metadata <- filtered$sample_metadata
-  comps <- .subset_check_comps(sample_metadata, comps)
+  comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
   cfg <- resolve_integration_config(method)
   if (verbose) {
     message(

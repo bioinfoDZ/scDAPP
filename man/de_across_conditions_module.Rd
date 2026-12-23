@@ -26,15 +26,14 @@ de_across_conditions_module(
 
 \item{sample_metadata}{data.frame with three columns called Sample, Condition, Code.}
 
-\item{comps}{data.frame defining comparisons. Required: \code{c0} (reference) and
-\code{c1} (test; log2FC is c1 vs c0). Optional: \code{formula} (default
-\code{~ Condition}), \code{contrast}, and \code{label}. A blank \code{label}
-is filled from \code{c1}, \code{c0}, and, when they are not the defaults,
-\code{formula} and \code{contrast}. The label names output folders and
-result tables. It is not used in the model. Duplicate labels stop preflight.
-For paired pseudobulk DE with \code{DE_test = "Dream"}, include
-an intercept random effect such as \code{~ Condition + (1|Patient)}. Deprecated
-\code{c2} is renamed to \code{c0}.}
+\item{comps}{data.frame with one comparison per row. Each row has \code{c0}
+(reference) and \code{c1} (test), or a \code{contrast} written with group
+names, such as \code{Treatment - Control}. A positive log2FC means higher in
+\code{c1}, or on the + side of the contrast. Optional: \code{formula}
+(default \code{~ Condition}) and \code{label}, which names the outputs. For
+paired pseudobulk DE with \code{DE_test = "Dream"}, include an intercept
+random effect such as \code{~ Condition + (1|Patient)}. See
+\code{preflight_comparisons()}.}
 
 \item{grouping_variable}{string, column name of identity in Seurat object meta.data to stratify DE by. For example, clusters or celltype. Will perform A vs B DE in each of these groupings. Default is "seurat_clusters". It is not mandatory, but will use factor level ordering of this variable in the meta.data to control analysis order, and if not will sort by alphanumeric order (cluster 1, then 2, cluster A, then B, etc)}
 
@@ -68,9 +67,13 @@ column names for downstream code.}
 \value{
 A single harmonized data.frame with one row per gene x cluster x comparison. Metadata
 columns: \code{label}, \code{formula}, \code{c0}, \code{c1}, \code{contrast},
-\code{cluster}; then DE statistics (\code{gene_symbol}, \code{logFC}, \code{PValue},
-\code{FDR}, \code{pct.1}, \code{pct.2}, \code{pct.diff}, \code{weight}, and optional
-count columns). \code{weight} is \eqn{-\log_{10}(p) \times \mathrm{sign}(log2FC)}.
+\code{up_label} and \code{down_label} (what a positive and a negative
+\code{logFC} are called), \code{cluster}; then DE statistics (\code{gene_symbol},
+\code{logFC}, \code{PValue}, \code{FDR}, \code{pct.1}, \code{pct.2},
+\code{pct.diff}, \code{pct.max}, \code{weight}, and optional count columns).
+\code{pct.1} and \code{pct.2} are blank when a comparison does not have two
+sides, such as an interaction; \code{pct.max} is then the highest share of
+expressing cells in any one group. \code{weight} is \eqn{-\log_{10}(p) \times \mathrm{sign}(log2FC)}.
 }
 \description{
 This is a modular component of the scDAPP scRNAseq pipeline. Perform DE analysis across conditions. Supports A vs B vs C pairwise (multiple conditions) comparisons. Options for Pseudobulk DE via EdgeR - LRT, DREAM (paired / mixed models), or old-school scRNAseq DE via wilcoxon test.

@@ -439,48 +439,17 @@ sample_metadata <- scDAPP:::.read_sample_metadata(
 # One color per group, used in every plot
 metadata_colors <- scDAPP:::.metadata_colors(sample_metadata)
 
-comps <- scDAPP::normalize_comps(comps)
-
-
-
-#### DO SOME CHECKS ####
-
-
-## make sure all comps are in sample_metadata
-compscheck <- unique(c(comps$c0, comps$c1))
-
-if( any(!(compscheck %in% sample_metadata$Condition)) ){
-  
-  missingcomps <- compscheck[!(compscheck %in% sample_metadata$Condition)]
-  
-  
-  stop("Some conditions in the comps.csv file are missing from sample_metadata.csv. Please make sure all comparisons in comps.csv are present in the Condition column of sample_metadata.csv and spelled correctly.\nThe following conditions are present in comps.csv but missing from the sample_metadata.csv file's Condition column: ", paste(missingcomps, collapse = ', '))
-  
-  
-}
-
-## make sure design formula variables are in sample_metadata
-for (i in seq_len(nrow(comps))) {
-  fchr <- trimws(as.character(comps$formula[i]))
-  if (!startsWith(fchr, "~")) fchr <- paste("~", fchr)
-  fvars <- all.vars(as.formula(fchr))
-  miss <- setdiff(fvars, colnames(sample_metadata))
-  if (length(miss)) {
-    stop("sample_metadata missing variable(s) for comps formula: ", paste(miss, collapse = ", "))
-  }
-}
-
-## Preflight formulas and contrasts
+# Checks both tables, prints what each row tests, and fills in labels and contrasts.
+# Everything below reads c0, c1, contrast and label from this version.
 comps <- scDAPP::preflight_comparisons(
   sample_metadata = sample_metadata,
   comps = comps,
   Pseudobulk_mode = Pseudobulk_mode,
-  DE_test = DE_test
+  DE_test = DE_test,
+  run_MILO = run_MILO
 )
-
-
-
-
+# For each comparison: its samples, their groups, and the names of its two directions
+comparisons <- scDAPP:::.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))$rows
 
 
 
@@ -4918,8 +4887,7 @@ comp_result <- compositional_analysis_module(sobjint = sobjint,
                                              sample_metadata = sample_metadata,
                                              outdir_int = outdir_int,
                                              grouping_variable = 'seurat_clusters',
-                                             compositional_test = compositional_test,
-                                             DE_test = DE_test)
+                                             compositional_test = compositional_test)
 
 
 composition_results <- comp_result$composition_results
@@ -5100,7 +5068,6 @@ if (isTRUE(run_MILO) && isTRUE(Pseudobulk_mode)) {
       cluster_reduction = int_config$cluster_reduction,
       umap_reduction = int_config$umap_reduction,
       d = pcs_int,
-      DE_test = DE_test,
       milo_k = milo_k,
       milo_k_max = milo_k_max,
       spatial_fdr = milo_spatial_fdr

@@ -8,7 +8,7 @@ pathwayanalysis_crosscondition_legacy(
   de_results,
   pathways,
   sample_metadata,
-  comps,
+  comps = NULL,
   pathway_padj_thres,
   pwaycats,
   workernum,
@@ -26,7 +26,7 @@ pathwayanalysis_crosscondition_legacy(
 
 \item{sample_metadata}{data.frame with sample names and conditions, same as in \code{scDAPP::de_across_conditions_module()}, see that function's documentation for description.}
 
-\item{comps}{data.frame with conditions to test in GSEA, same as in \code{scDAPP::de_across_conditions_module()}, see that function for description}
+\item{comps}{optional. The comparisons are read from \code{de_results}. A comps table with labels keeps only those comparisons.}
 
 \item{pathway_padj_thres}{numeric, threshold for significance of pathway enrichment after multiple test correction}
 

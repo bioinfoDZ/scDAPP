@@ -1,5 +1,7 @@
 #!/bin/bash
 # Runs the test files side by side. Give part of a name to run only those: bash tests/run_tests.sh view parser
+# MILO_LIB: a library with the fixed miloR, for the tests of paired Milo.
+[ -n "$MILO_LIB" ] && export R_LIBS="$MILO_LIB:$R_LIBS"
 export OMP_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 LOGS=$(mktemp -d)
 one() {
   Rscript -e "suppressMessages(devtools::test(filter = '^$1\$', reporter = 'summary', stop_on_failure = TRUE))" > "$LOGS/$1" 2>&1

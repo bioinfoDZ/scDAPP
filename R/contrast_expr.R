@@ -192,3 +192,13 @@
   out[abs(out) < 1e-10] <- 0
   stats::setNames(out, colnames(to))
 }
+
+# The same model, written so that its last coefficient is the comparison. The intercept, which has no
+# weight in any comparison, stays first.
+.design_with_contrast_last <- function(design, weights) {
+  if (!identical(colnames(design)[1], "(Intercept)")) stop("The formula needs an intercept: leave out `0 +`.", call. = FALSE)
+  k <- max(which(abs(weights) > 1e-10))
+  change <- diag(length(weights))[c(setdiff(seq_along(weights), k), k), , drop = FALSE]
+  change[nrow(change), ] <- weights
+  design %*% solve(change)
+}

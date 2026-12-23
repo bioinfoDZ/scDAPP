@@ -13,7 +13,6 @@ milo_neighbourhood_da_module(
   cluster_reduction,
   umap_reduction,
   d = NULL,
-  DE_test = "EdgeR-LRT",
   milo_k = "auto",
   milo_k_max = 100L,
   spatial_fdr = 0.1,
@@ -24,10 +23,7 @@ milo_neighbourhood_da_module(
 \arguments{
 \item{sobjint}{Integrated Seurat object with \code{Code} and the cluster column.}
 
-\item{comps}{Comparison table (\code{c0}, \code{c1}, optional \code{formula},
-\code{contrast}, \code{label}). A blank label is filled from the row and
-is not used in the model. Duplicate labels stop the run. See
-\code{normalize_comps()}.}
+\item{comps}{Comparison table. See \code{preflight_comparisons()}.}
 
 \item{sample_metadata}{Sample table with \code{Code}, \code{Condition}, and
 any covariates named in \code{comps$formula}.}
@@ -44,8 +40,6 @@ any covariates named in \code{comps$formula}.}
 \item{d}{Number of embedding dimensions. Defaults to all columns of
 \code{cluster_reduction} when missing or non-numeric. Capped at the number
 of columns in that reduction.}
-
-\item{DE_test}{The pipeline's pseudobulk \code{DE_test}. Milo reads contrasts the same way for all of them.}
 
 \item{milo_k}{\code{"auto"} or a positive integer.}
 
@@ -74,8 +68,9 @@ built once and reused for every comparison.
 }
 \details{
 Automatic \code{milo_k} is \code{min(5 * n_samples, milo_k_max, n_cells - 1)}.
-An integer \code{milo_k} replaces that value. Paired formulas are fit with
-Milo's mixed model and \code{force = TRUE}. If that model errors, or if the
-contrast is not the last fixed coefficient (the only term the mixed model
-returns), the fit is repeated without \code{(1|var)} and a warning is issued.
+An integer \code{milo_k} replaces that value. Formulas with \code{(1|var)} are
+fit with Milo's mixed model and \code{force = TRUE}, which needs a miloR with
+the paired-model fix of December 2026. If that model errors, the fit is
+repeated without \code{(1|var)} and a warning is issued. Log fold changes are
+log2 for both kinds of model.
 }

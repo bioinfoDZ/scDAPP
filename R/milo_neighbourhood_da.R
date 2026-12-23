@@ -1,8 +1,8 @@
 # Neighbourhood differential abundance (Milo)
 #
 # Graph and neighbourhoods are built once on the integrated clustering embedding.
-# Each comps row is one contrast, using the same formula and contrast strings as
-# EdgeR-QLF. Gene expression is not used.
+# Each comps row is one contrast, with the same formula and weights as the DE tests.
+# Gene expression is not used.
 
 .milo_require <- function() {
   if (!requireNamespace("miloR", quietly = TRUE)) {
@@ -56,47 +56,55 @@
   list(k = k, uncapped = k, capped = FALSE, auto = FALSE)
 }
 
-# Numeric contrast aligned to a treatment-coded model matrix.
-.milo_contrast_vector <- function(design, parsed) {
-  if (identical(parsed$style, "ignore")) {
-    stop(
-      "Milo uses the pseudobulk contrasts. DE_test is a single-cell test, ",
-      "which ignores comps$contrast.",
-      call. = FALSE
-    )
-  }
-  .edger_expr_to_vector(design, parsed$edger_expr)
+# Paired models gave wrong results in every miloR release up to 2.11.0. The fix has no version number of
+# its own (MarioniLab/miloR#386, merged 15 December 2026), but it added this argument.
+.milo_can_pair <- function() {
+  "dispersion.method" %in% names(formals(miloR::fitGLMM))
 }
 
-# makeContrasts string for the non-zero entries of a contrast vector.
-# The pipeline parser only emits a single coefficient or an A - B pair.
-.milo_contrast_string <- function(cv, cn) {
-  nz <- which(abs(cv) > 1e-8)
-  if (!length(nz)) stop("Contrast is all zeros.", call. = FALSE)
-  if (!all(abs(abs(cv[nz]) - 1) < 1e-8)) {
-    stop(
-      "Milo contrasts support a single coefficient or an A - B difference. Got coefficients: ",
-      paste(paste0(cn[nz], "=", cv[nz]), collapse = ", "),
-      call. = FALSE
-    )
-  }
-  pos <- cn[nz][cv[nz] > 0]
-  neg <- cn[nz][cv[nz] < 0]
-  if (!length(neg)) return(paste(pos, collapse = " + "))
-  paste(c(paste(pos, collapse = " + "), paste("-", neg)), collapse = " ")
+.check_milo_pairing <- function(resolved) {
+  paired <- Filter(function(row) length(row$random) > 0L, resolved$rows)
+  if (!length(paired) || .milo_can_pair()) return(invisible())
+  stop(
+    "Milo can miss real changes in paired samples with this version of miloR (", utils::packageVersion("miloR"), "), and ",
+    paste0("'", vapply(paired, `[[`, "", "label"), "'", collapse = ", "), " is paired. Install the fixed version with ",
+    "remotes::install_github(\"MarioniLab/miloR@350cb64\"), or set run_MILO = FALSE.",
+    call. = FALSE
+  )
 }
 
-.milo_tests_last_coef <- function(cv) {
-  p <- length(cv)
-  p >= 1L && abs(cv[p] - 1) < 1e-8 && sum(abs(cv) > 1e-8) == 1L
+# The weights written out for limma::makeContrasts(), such as ConditionB - ConditionA.
+.milo_contrast_string <- function(weights, columns) {
+  used <- which(abs(weights) > 1e-10)
+  size <- abs(weights[used])
+  terms <- paste0(ifelse(abs(size - 1) < 1e-10, "", paste0(format(size, digits = 15, trim = TRUE), "*")), columns[used])
+  signs <- ifelse(weights[used] < 0, "-", "+")
+  sub("^\\+ ", "", paste(signs, terms, collapse = " "))
 }
 
-.milo_design_df <- function(sample_metadata, formula, sample_ids) {
-  md <- .prepare_pseudobulk_coldata(sample_metadata, formula)
-  md$Code <- as.character(sample_metadata$Code)
-  if (anyDuplicated(md$Code)) {
-    stop("sample_metadata$Code values must be unique for Milo.", call. = FALSE)
-  }
+# Paired Milo reports natural logs, and unpaired Milo reports log2 (MarioniLab/miloR#336). Measured on
+# made-up counts with a known twofold change, rather than taken from the version, so that a later fix
+# in miloR is not converted twice. Returns what one log2 unit is in the paired model's scale.
+.milo_paired_unit <- function(milo) {
+  samples <- data.frame(change = rep(0:1, 6), patient = factor(rep(1:6, each = 2)), row.names = paste0("s", 1:12))
+  n <- nrow(miloR::nhoodCounts(milo))
+  counts <- outer(seq_len(n), 1:12, function(i, j) round(100 + 15 * sin(7 * i + 3 * j)))
+  counts[1, ] <- round((100 + 5 * sin(3 * (1:12))) * 2^samples$change)
+  colnames(counts) <- rownames(samples)
+  miloR::nhoodCounts(milo) <- methods::as(counts, "CsparseMatrix")
+  known <- tryCatch(
+    suppressWarnings(suppressMessages(miloR::testNhoods(
+      milo, design = ~ change + (1 | patient), design.df = samples, fdr.weighting = "none", norm.method = "logMS",
+      cell.sizes = stats::setNames(rep(1e4, 12), rownames(samples)), subset.nhoods = seq_len(min(20L, n)),
+      reduced.dim = "PCA", force = TRUE
+    )$logFC[1])),
+    error = function(e) NA_real_
+  )
+  if (is.finite(known) && abs(known - 1) < abs(known - log(2))) 1 else log(2)
+}
+
+.milo_design_df <- function(sample_metadata, sample_ids) {
+  md <- sample_metadata
   rownames(md) <- md$Code
   miss <- setdiff(sample_ids, rownames(md))
   if (length(miss)) {
@@ -106,12 +114,7 @@
       call. = FALSE
     )
   }
-  md <- md[sample_ids, , drop = FALSE]
-  vars <- all.vars(formula)
-  for (v in vars) {
-    if (is.factor(md[[v]])) md[[v]] <- droplevels(md[[v]])
-  }
-  md
+  md[sample_ids, , drop = FALSE]
 }
 
 .milo_standardize_da <- function(da, cluster_col) {
@@ -280,86 +283,51 @@
   do.call(miloR::testNhoods, args)
 }
 
-.milo_one_comparison <- function(milo, design.df, formula, parsed, spatial_fdr) {
-  fixed <- .fixed_effects_formula(formula)
-  re_vars <- .formula_random_effect_vars(formula)
-  has_re <- length(re_vars) > 0L
-  design <- stats::model.matrix(fixed, data = design.df)
-  if (qr(design)$rank < ncol(design)) {
-    stop("Design is not full rank. Columns: ", paste(colnames(design), collapse = ", "), call. = FALSE)
-  }
-  resid_df <- nrow(design) - qr(design)$rank
-  if (resid_df < 1L) {
+# Test one comparison. samples: the sample table, for the samples that have cells.
+.milo_one_comparison <- function(milo, samples, row) {
+  design <- stats::model.matrix(row$fixed, samples)
+  weights <- .estimable_contrast(design, row$weights)
+  if (is.null(weights)) stop("The samples that have cells cannot give this comparison.", call. = FALSE)
+  design <- design[, names(weights), drop = FALSE]
+  if (nrow(design) <= ncol(design)) {
     stop(
-      "No residual degrees of freedom (", nrow(design), " samples, ",
-      qr(design)$rank, " coefficients). Milo needs biological replicates.",
+      "No residual degrees of freedom (", nrow(design), " samples, ", ncol(design),
+      " coefficients). Milo needs biological replicates.",
       call. = FALSE
     )
   }
-  cv <- .milo_contrast_vector(design, parsed)
-  # Interaction columns contain ':'. limma::makeContrasts rejects those names.
-  # Rename after the contrast is matched so the tested columns stay the same.
-  contrast_label <- .milo_contrast_string(cv, colnames(design))
-  colnames(design) <- make.names(colnames(design), unique = TRUE)
-  rownames(design) <- rownames(design.df)
-  contrast_string <- .milo_contrast_string(cv, colnames(design))
-  pairing_status <- "none"
-  pairing_note <- ""
-  model_contrast <- contrast_string
-
-  if (!has_re) {
-    raw <- .milo_call_test(milo, design, design.df, contrast_string, force = FALSE)
-  } else if (!.milo_tests_last_coef(cv)) {
-    pairing_status <- "fixed_fallback"
-    pairing_note <- paste0(
-      "Milo's mixed model only tests the last fixed coefficient and ignores contrasts. ",
-      "This contrast (", contrast_label, ") was fit without the random effect (",
-      paste(paste0("(1|", re_vars, ")"), collapse = " + "),
-      ")."
-    )
-    warning(pairing_note, call. = FALSE)
-    raw <- .milo_call_test(milo, design, design.df, contrast_string, force = FALSE)
-  } else {
-    n_s <- nrow(design.df)
-    if (n_s < 60L) {
-      warning(
-        "Milo mixed model with N=", n_s,
-        " and force=TRUE. Estimates can be unstable below 60 samples.",
-        call. = FALSE
-      )
-    }
-    glmm <- tryCatch(
-      .milo_call_test(milo, formula, design.df, model_contrasts = NULL, force = TRUE),
-      error = function(e) e
-    )
-    if (inherits(glmm, "error")) {
-      pairing_status <- "fixed_fallback"
-      pairing_note <- paste0(
-        "Milo mixed model failed (", conditionMessage(glmm),
-        "). Refit without ",
-        paste(paste0("(1|", re_vars, ")"), collapse = " + "),
-        ". Pairing was dropped."
-      )
-      warning(pairing_note, call. = FALSE)
-      raw <- .milo_call_test(milo, design, design.df, contrast_string, force = FALSE)
-    } else {
-      pairing_status <- "glmm"
-      pairing_note <- paste0(
-        "Fit with Milo's negative-binomial mixed model (force=TRUE) using ",
-        paste(paste0("(1|", re_vars, ")"), collapse = " + "),
-        ". Mixed-model estimates with fewer than 60 samples can be unstable."
-      )
-      model_contrast <- "glmm_last_coef"
-      raw <- glmm
-    }
+  unpaired <- function() {
+    columns <- make.names(colnames(design), unique = TRUE)
+    x <- `dimnames<-`(design, list(samples$Code, columns))
+    contrast <- .milo_contrast_string(weights, columns)
+    list(raw = .milo_call_test(milo, x, samples, contrast, force = FALSE), model_contrast = contrast)
   }
+  if (!length(row$random)) return(c(unpaired(), pairing_status = "none", pairing_note = ""))
 
+  # The paired model reports only its last coefficient, so write the same model with the comparison last
+  pairing <- paste0("(1|", row$random, ")")
+  paired <- tryCatch({
+    x <- .design_with_contrast_last(design, weights)[, -1, drop = FALSE]
+    colnames(x) <- paste0("z", seq_len(ncol(x)))
+    model <- stats::as.formula(paste("~", paste(c(colnames(x), "(1|pairing)"), collapse = " + ")))
+    table <- data.frame(x, pairing = droplevels(samples[[row$random]]), row.names = samples$Code)
+    raw <- .milo_call_test(milo, model, table, model_contrasts = NULL, force = TRUE)
+    raw$logFC <- raw$logFC / .milo_paired_unit(milo)
+    raw
+  }, error = function(e) e)
+  if (inherits(paired, "error")) {
+    note <- paste0("Milo's paired model failed (", conditionMessage(paired), "), so this comparison ignores ", pairing, ".")
+    warning(note, call. = FALSE)
+    return(c(unpaired(), pairing_status = "fixed_fallback", pairing_note = note))
+  }
+  few <- nrow(samples) < 60L
+  if (few) warning("Milo's paired model has ", nrow(samples), " samples. Its estimates can be unstable below 60.", call. = FALSE)
   list(
-    raw = raw,
-    pairing_status = pairing_status,
-    pairing_note = pairing_note,
-    model_contrast = model_contrast,
-    contrast_string = contrast_string
+    raw = paired, model_contrast = "paired", pairing_status = "glmm",
+    pairing_note = paste0(
+      "Samples are paired with ", pairing, " in Milo's negative-binomial mixed model.",
+      if (few) " Its estimates can be unstable with fewer than 60 samples."
+    )
   )
 }
 
@@ -457,16 +425,14 @@
 #' built once and reused for every comparison.
 #'
 #' Automatic \code{milo_k} is \code{min(5 * n_samples, milo_k_max, n_cells - 1)}.
-#' An integer \code{milo_k} replaces that value. Paired formulas are fit with
-#' Milo's mixed model and \code{force = TRUE}. If that model errors, or if the
-#' contrast is not the last fixed coefficient (the only term the mixed model
-#' returns), the fit is repeated without \code{(1|var)} and a warning is issued.
+#' An integer \code{milo_k} replaces that value. Formulas with \code{(1|var)} are
+#' fit with Milo's mixed model and \code{force = TRUE}, which needs a miloR with
+#' the paired-model fix of December 2026. If that model errors, the fit is
+#' repeated without \code{(1|var)} and a warning is issued. Log fold changes are
+#' log2 for both kinds of model.
 #'
 #' @param sobjint Integrated Seurat object with \code{Code} and the cluster column.
-#' @param comps Comparison table (\code{c0}, \code{c1}, optional \code{formula},
-#'   \code{contrast}, \code{label}). A blank label is filled from the row and
-#'   is not used in the model. Duplicate labels stop the run. See
-#'   \code{normalize_comps()}.
+#' @param comps Comparison table. See \code{preflight_comparisons()}.
 #' @param sample_metadata Sample table with \code{Code}, \code{Condition}, and
 #'   any covariates named in \code{comps$formula}.
 #' @param outdir_int Integrated output directory. Results are written to
@@ -477,7 +443,6 @@
 #' @param d Number of embedding dimensions. Defaults to all columns of
 #'   \code{cluster_reduction} when missing or non-numeric. Capped at the number
 #'   of columns in that reduction.
-#' @param DE_test The pipeline's pseudobulk \code{DE_test}. Milo reads contrasts the same way for all of them.
 #' @param milo_k \code{"auto"} or a positive integer.
 #' @param milo_k_max Cap used when \code{milo_k = "auto"}. Default 100.
 #' @param spatial_fdr SpatialFDR cutoff for significant neighbourhoods. Default 0.1.
@@ -501,7 +466,6 @@ milo_neighbourhood_da_module <- function(
     cluster_reduction,
     umap_reduction,
     d = NULL,
-    DE_test = "EdgeR-LRT",
     milo_k = "auto",
     milo_k_max = 100L,
     spatial_fdr = 0.1,
@@ -512,14 +476,11 @@ milo_neighbourhood_da_module <- function(
   if (missing(cluster_reduction) || missing(umap_reduction)) {
     stop("cluster_reduction and umap_reduction are required.", call. = FALSE)
   }
-  comps <- .apply_contrast_defaults(.normalize_comps(comps), DE_test)
-  .assert_unique_comp_labels(comps)
-  style <- .contrast_style(DE_test)
-  sample_metadata <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
-  if (!"Code" %in% colnames(sample_metadata)) {
-    stop("sample_metadata must include Code.", call. = FALSE)
-  }
-  sample_metadata$Code <- as.character(sample_metadata$Code)
+  resolved <- .resolve_comparisons(comps, sample_metadata)
+  .check_pairing(resolved)
+  .check_milo_pairing(resolved)
+  comps <- resolved$comps
+  sample_metadata <- resolved$sample_metadata
 
   sample_n <- table(as.character(sobjint$Code))
   n_samples <- length(sample_n)
@@ -595,17 +556,17 @@ milo_neighbourhood_da_module <- function(
   comparisons <- setNames(vector("list", nrow(comps)), comps$label)
   for (i in seq_len(nrow(comps))) {
     lab <- comps$label[i]
+    row <- resolved$rows[[i]]
+    direction <- list(
+      up = row$view$up, down = row$view$down, two_sided = row$view$two_sided,
+      description = .describe_comparison(row)
+    )
     message("Milo comparison: ", lab)
     stub <- .milo_file_stub(lab)
     comp_dir <- file.path(outdir, stub)
     dir.create(comp_dir, recursive = TRUE, showWarnings = FALSE)
     one <- tryCatch({
-      formula <- .parse_comp_formula(comps$formula[i])
-      parsed <- .parse_contrast(
-        comps$contrast[i], comps$c0[i], comps$c1[i], style = style
-      )
-      design.df <- .milo_design_df(sample_metadata, formula, sample_ids)
-      fit <- .milo_one_comparison(milo, design.df, formula, parsed, spatial_fdr)
+      fit <- .milo_one_comparison(milo, .milo_design_df(sample_metadata, sample_ids), row)
       raw <- as.data.frame(fit$raw, stringsAsFactors = FALSE)
       if ("Nhood" %in% colnames(raw)) {
         raw <- raw[order(as.integer(raw$Nhood)), , drop = FALSE]
@@ -618,11 +579,13 @@ milo_neighbourhood_da_module <- function(
       da$significant <- !is.na(da$SpatialFDR) & da$SpatialFDR < spatial_fdr
       da$label <- lab
       da$formula <- comps$formula[i]
-      da$contrast <- parsed$display
+      da$contrast <- row$contrast
       da$model_contrast <- fit$model_contrast
       da$pairing_status <- fit$pairing_status
-      da$c0 <- as.character(comps$c0[i])
-      da$c1 <- as.character(comps$c1[i])
+      da$c0 <- comps$c0[i]
+      da$c1 <- comps$c1[i]
+      da$up_label <- row$view$up
+      da$down_label <- row$view$down
 
       sig <- da[da$significant, , drop = FALSE]
       if (nrow(sig)) {
@@ -699,14 +662,14 @@ milo_neighbourhood_da_module <- function(
       }
       if (!is.null(twt)) .milo_save_heatmap(twt, file.path(comp_dir, "twt_top.pdf"))
 
-      list(
+      c(direction, list(
         skipped = FALSE,
         skip_reason = NA_character_,
         label = lab,
-        c0 = as.character(comps$c0[i]),
-        c1 = as.character(comps$c1[i]),
+        c0 = comps$c0[i],
+        c1 = comps$c1[i],
         formula = comps$formula[i],
-        contrast = parsed$display,
+        contrast = row$contrast,
         model_contrast = fit$model_contrast,
         pairing_status = fit$pairing_status,
         pairing_note = fit$pairing_note,
@@ -720,15 +683,15 @@ milo_neighbourhood_da_module <- function(
         alluvial = alluvial,
         twt = twt,
         outdir = comp_dir
-      )
+      ))
     }, error = function(e) {
       warning("Skipping Milo comparison '", lab, "': ", conditionMessage(e), call. = FALSE)
-      list(
+      c(direction, list(
         skipped = TRUE,
         skip_reason = conditionMessage(e),
         label = lab,
-        c0 = as.character(comps$c0[i]),
-        c1 = as.character(comps$c1[i]),
+        c0 = comps$c0[i],
+        c1 = comps$c1[i],
         formula = comps$formula[i],
         contrast = comps$contrast[i],
         model_contrast = NA_character_,
@@ -744,7 +707,7 @@ milo_neighbourhood_da_module <- function(
         alluvial = NULL,
         twt = NULL,
         outdir = comp_dir
-      )
+      ))
     })
     comparisons[[lab]] <- one
   }

@@ -8,10 +8,10 @@ ORA_crosscondition_module(
   de_results,
   pathways,
   sample_metadata,
-  comps,
-  crossconditionDE_padj_thres,
-  crossconditionDE_lfc_thres,
-  crossconditionDE_min.pct,
+  comps = NULL,
+  crossconditionDE_padj_thres = NULL,
+  crossconditionDE_lfc_thres = NULL,
+  crossconditionDE_min.pct = NULL,
   pathway_padj_thres,
   pwaycats,
   workernum,
@@ -27,7 +27,7 @@ ORA_crosscondition_module(
 
 \item{sample_metadata}{data.frame with sample names and conditions, same as in \code{scDAPP::de_across_conditions_module()}, see that function's documentation for description.}
 
-\item{comps}{data.frame with conditions to test in GSEA, same as in \code{scDAPP::de_across_conditions_module()}, see that function for description}
+\item{comps}{optional. The comparisons are read from \code{de_results}. A comps table with labels keeps only those comparisons.}
 
 \item{pathway_padj_thres}{numeric, threshold for significance of pathway enrichment after multiple test correction, passed to qvalueCutoff in \code{clusterProfiler::enricher}}
 

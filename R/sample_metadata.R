@@ -145,6 +145,15 @@
   out
 }
 
+# Colors of the two sides of a comparison: those of the column they differ in, or of Condition.
+.side_colors <- function(view, colors) {
+  sides <- c(view$up, view$down)
+  for (v in c(view$differs, "Condition")) {
+    if (is.character(colors[[v]]) && all(sides %in% names(colors[[v]]))) return(unname(colors[[v]][sides]))
+  }
+  c("firebrick", "steelblue")
+}
+
 # The same colors in the form that ComplexHeatmap annotations take, for the samples in md.
 .annotation_colors <- function(colors, md, columns) {
   stats::setNames(lapply(columns, function(v) {
