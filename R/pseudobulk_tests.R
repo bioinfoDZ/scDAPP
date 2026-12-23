@@ -36,7 +36,7 @@
     }
     # In Dream, a comparison is part of the fit
     possible <- which(!vapply(weights, is.null, NA))
-    if (!length(possible)) return(list(type = "none", weights = weights))
+    if (!length(possible)) return(list(type = "none", weights = weights, raw = gem))
     contrasts <- vapply(rows[possible], function(row) .translate_contrast(row$weights, design, columns), numeric(ncol(columns)))
     contrasts <- matrix(contrasts, ncol(columns), dimnames = list(colnames(columns), paste0("contrast_", possible)))
     cores <- .dream_bpparam(workernum)
