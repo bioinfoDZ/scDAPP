@@ -90,7 +90,7 @@ author: "`r params$author`"
   max-width: 100%;
 }
 /* Break long comparison names instead of cutting them off. */
-.tocify-item {
+.tocify-item, h1, h2, h3, h4, h5 {
   overflow-wrap: anywhere;
 }
 ```
