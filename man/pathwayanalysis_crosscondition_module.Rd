@@ -17,7 +17,8 @@ pathwayanalysis_crosscondition_module(
   saving_algorithm = "qs2",
   nthreads = 1L,
   legacy = FALSE,
-  pathway_seed = 2022L
+  pathway_seed = 2022L,
+  colors = NULL
 )
 }
 \arguments{
@@ -43,6 +44,8 @@ pathwayanalysis_crosscondition_module(
 parallel worker immediately before every \code{fgsea::fgsea()} call, so p-values
 and NES are reproducible between runs and do not depend on \code{workernum} or
 on the order in which workers pick up clusters.}
+
+\item{colors}{Optional colors from the main run. See \code{plot_crosscondition_design_heatmaps()}.}
 }
 \value{
 A list with \code{pathway_results}, a flat data.frame of significant

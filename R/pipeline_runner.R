@@ -52,8 +52,8 @@ r_package_test <- function() {
 #' @param use_labeltransfer T/F, whether to use labeltransfer for cell type prediction, default = F
 #' @param refdatapath string, path to a Seurat object .rds file for labe latransfer, pre-processed with `Seurat::SCTransform()`, with a column called "Celltype" in its meta.data. Ignored if `use_labeltransfer` = F.
 #' @param m_reference string, path to .rds file containing output of `Seurat::FindAllMarkers` run on the reference object specified above. Ignored if `use_labeltransfer` = F
-#' @param sample_metadata string, path to a .csv file containing at least two columns: "Sample", matching exactly the sample names in `datadir`, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.
-#' @param comps string, path to a .csv file with columns c0 (reference), c1 (test), and optional formula, contrast, label. A blank label is filled from the row and is not used in the model. Duplicate labels stop preflight. Legacy c2 is accepted as alias for c0. Multiple comparisons are supported.
+#' @param sample_metadata data frame, or path to a .csv file, containing at least two columns: "Sample", matching exactly the sample names in `datadir`, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.
+#' @param comps data frame, or path to a .csv file, with columns c0 (reference), c1 (test), and optional formula, contrast, label. A blank label is filled from the row and is not used in the model. Duplicate labels stop preflight. Legacy c2 is accepted as alias for c0. Multiple comparisons are supported.
 #' @param risc_reference string; RISC reference sample. Default `"autoV2"` ranks samples by the product of InPlot cluster score, Stv, and inverse mean KS after a KS outlier veto. Use `"auto"` (alias `"autoV1"`) for the legacy size-weighted cluster-variance heuristic. Set to a sample `Code` or `Sample` name to force that reference (used for both the PC/res stability sweep and the final integration). `NULL` is the same as `"autoV2"`. RISC integration only.
 #' @param min_num_UMI numeric, default is 500, if no filter is desired set to -Inf
 #' @param min_num_Feature numeric, default is 200, if no filter is desired set to -Inf
@@ -325,17 +325,19 @@ scRNAseq_pipeline_runner <- function(  datadir,
   
   #### write some exceptions
 
+  if (is.null(sample_metadata)) {
+    stop("Please set sample_metadata, a data frame or a path to a csv file with Sample and Condition columns.", call. = FALSE)
+  }
+  if (is.null(comps)) {
+    stop("Please set comps, a data frame or a path to a csv file that lists the comparisons to make.", call. = FALSE)
+  }
+
   # DE_test allow-list and required packages (same helper as preflight_comparisons())
   .check_de_test_and_packages(DE_test, Pseudobulk_mode)
 
   # Paired formulas (1|var) must match DE_test
-  if (isTRUE(Pseudobulk_mode) && !is.null(comps)) {
-    comps_df <- if (is.character(comps) && length(comps) == 1L && file.exists(comps)) {
-      .read_user_csv(comps)
-    } else {
-      comps
-    }
-    .validate_comps_de_formulas(comps_df, DE_test)
+  if (isTRUE(Pseudobulk_mode)) {
+    .validate_comps_de_formulas(.as_input_table(comps, "comps"), DE_test)
   }
   
   

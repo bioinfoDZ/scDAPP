@@ -423,47 +423,23 @@ if (is.null(saving_algorithm) || !nzchar(as.character(saving_algorithm))) {
 
 #do this below saving params, since we overwrite these names
 
-#metadata
-sample_metadata <- params$sample_metadata
-if(is.null(sample_metadata)){stop('Please set sample_metadata, path to csv file with Sample column and Condition column')}
-
-#parse sample metadata (Excel CSVs without a trailing newline are tolerated)
-sample_metadata <- scDAPP:::.read_user_csv(sample_metadata)
-
-#parse factor
-sample_metadata$Condition <- factor(sample_metadata$Condition,
-                                    levels = unique(sample_metadata$Condition))
-
-#add codes, optional
-
-if(!('Code' %in% colnames(sample_metadata))){
-  sample_metadata$Code <- paste0(sample_metadata$Condition, '_', sample_metadata$Sample)
+if (is.null(params$sample_metadata)) {
+  stop('Please set sample_metadata, a data frame or a path to a csv file with Sample and Condition columns')
 }
-
-
-
-
-#comparisons
-comps <- params$comps
-
-if(!is.null(comps)){
-  comps <- scDAPP:::.read_user_csv(comps)
-} else {
-  if( length(levels(sample_metadata$Condition)) > 2 ){
-    warning('"comps" data.frame not provided, will try to guess from sample_metadata')
-    comps <- data.frame(
-      c0 = levels(sample_metadata$Condition)[2],
-      c1 = levels(sample_metadata$Condition)[1],
-      stringsAsFactors = FALSE
-    )
-  } else {
-    stop('Please set comps, path to csv file with c0 and c1 columns defining comparisons of conditions to use')
-  }
+if (is.null(params$comps)) {
+  stop('Please set comps, a data frame or a path to a csv file that lists the comparisons to make')
 }
+comps <- scDAPP:::.as_input_table(params$comps, 'comps')
+
+# Groups follow the supplied factor levels, otherwise first appearance. Nothing below changes them.
+sample_metadata <- scDAPP:::.read_sample_metadata(
+  params$sample_metadata,
+  categorical = scDAPP:::.comps_random_effects(comps)
+)
+# One color per group, used in every plot
+metadata_colors <- scDAPP:::.metadata_colors(sample_metadata)
+
 comps <- scDAPP::normalize_comps(comps)
-
-
-
 
 
 
@@ -508,11 +484,19 @@ comps <- scDAPP::preflight_comparisons(
 
 
 
+#save the input tables. The rds file keeps the order of the groups
+inputs_dir <- file.path(outdir, 'pipeline_inputs')
+dir.create(inputs_dir, recursive = TRUE, showWarnings = FALSE)
+write.csv(sample_metadata, file.path(inputs_dir, 'sample_metadata.csv'), row.names = FALSE)
+saveRDS(sample_metadata, file.path(inputs_dir, 'sample_metadata.rds'))
+write.csv(comps, file.path(inputs_dir, 'comps.csv'), row.names = FALSE)
+input_path <- function(x, saved) if (is.character(x)) x else file.path(inputs_dir, saved)
+
 #save params as a data.frame
 pl <- list(datadir = datadir,
            outdir = outdir,
-           sample_metadata = params$sample_metadata,
-           comps = params$comps,
+           sample_metadata = input_path(params$sample_metadata, 'sample_metadata.rds'),
+           comps = input_path(params$comps, 'comps.csv'),
            
            use_labeltransfer = use_labeltransfer,
            refdatapath = refdatapath,
@@ -3786,11 +3770,8 @@ invisible(gc(full = T, reset = F, verbose = F))
 # RNA counts assay attached in run_integration(); restore plot/default assay
 DefaultAssay(sobjint) <- int_config$default_assay
 
-#factorize sample column to make sure it's the right order...
-sobjint$Code <- factor(sobjint$Code, levels = sample_metadata$Code)
-
-#factorize condiiton column to make sure it's the right order...
-sobjint$Condition <- factor(sobjint$Condition, levels = levels(sample_metadata$Condition))
+#every sample_metadata column goes on the cells, with its group order. A resumed object gets the current order.
+sobjint <- scDAPP:::.apply_sample_metadata(sobjint, sample_metadata)
 
 
 #update saved sobjint with predictions assay
@@ -3886,7 +3867,7 @@ d2_int <- .dimplot_int(group.by = 'Code', split.by = 'Condition', ncol = 2) +
   theme(panel.border = element_rect(colour = "black", fill=NA, size=1.1))
 
 #conditions
-dcond <- .dimplot_int(group.by = 'Condition')
+dcond <- .dimplot_int(group.by = 'Condition', cols = metadata_colors$Condition)
 
 #split by conditions
 dcond_split <- .dimplot_int(label = T, repel = T,
@@ -4071,7 +4052,7 @@ md <- sobjint@meta.data
 
 labelsdf <- md[,c("Condition", clustname)]
 
-ap_cond_to_clust <- alluvialplot(labelsdf)
+ap_cond_to_clust <- alluvialplot(labelsdf) + scale_fill_manual(values = metadata_colors$Condition)
 twt_cond_to_clust <- twt_colored_heatmap(labelsdf)
 
 
@@ -4079,7 +4060,7 @@ twt_cond_to_clust <- twt_colored_heatmap(labelsdf)
 # do this for each condition separately
 
 mdint <- sobjint@meta.data
-ap_samp_to_clust_list <- lapply(unique(sample_metadata$Condition), function(cond){
+ap_samp_to_clust_list <- lapply(levels(sample_metadata$Condition), function(cond){
   
   md <- mdint[mdint$Condition == cond,]
   
@@ -4094,20 +4075,20 @@ ap_samp_to_clust_list <- lapply(unique(sample_metadata$Condition), function(cond
   return(ap_samp_to_clust)
   
 })
-names(ap_samp_to_clust_list) <- unique(sample_metadata$Condition)
+names(ap_samp_to_clust_list) <- levels(sample_metadata$Condition)
 ap_samp_to_clust <- wrap_plots(
   ap_samp_to_clust_list,
   ncol = min(2L, length(ap_samp_to_clust_list))
 )
 
-twt_samp_to_clust_list <- lapply(unique(sample_metadata$Condition), function(cond){
+twt_samp_to_clust_list <- lapply(levels(sample_metadata$Condition), function(cond){
   
   md <- mdint[mdint$Condition == cond,]
   labelsdf <- md[,c("Code", clustname)]
   twt_colored_heatmap(labelsdf, title = cond)
   
 })
-names(twt_samp_to_clust_list) <- unique(sample_metadata$Condition)
+names(twt_samp_to_clust_list) <- levels(sample_metadata$Condition)
 
 
 
@@ -5941,7 +5922,8 @@ DEplots_comps <- lapply(compslen, function(compidx){
         formula = formula_i,
         contrast = contrast_i,
         label = lab,
-        cluster = cluster
+        cluster = cluster,
+        colors = metadata_colors
       )
     }
     
@@ -6059,7 +6041,8 @@ pways_output_list <- pathwayanalysis_crosscondition_module(
   workernum = workernum,
   outdir_int = outdir_int,
   saving_algorithm = saving_algorithm,
-  nthreads = workernum
+  nthreads = workernum,
+  colors = metadata_colors
 )
 
 
@@ -6442,7 +6425,8 @@ for(compidx in c(1:compslen) ){
     pathway_results = pathway_results,
     label = lab,
     de_results = de_results,
-    sample_metadata = sample_metadata
+    sample_metadata = sample_metadata,
+    colors = metadata_colors
   )
   summplots_cats <- figs$summary
   score_heats <- figs$heatmaps

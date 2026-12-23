@@ -107,6 +107,7 @@
 # A label the user set is trimmed and kept. A blank label is filled and is not replaced later.
 .normalize_comps <- function(comps) {
   comps <- as.data.frame(comps, stringsAsFactors = FALSE)
+  comps[] <- lapply(comps, function(x) trimws(as.character(x)))
   cn <- colnames(comps)
   if ("c2" %in% cn && !"c0" %in% cn) {
     warning("comps column 'c2' is deprecated; renamed to 'c0' (reference level).", call. = FALSE)
@@ -152,6 +153,11 @@
 # Character form of a formula for regex parsing of (1|var) terms.
 .formula_chr <- function(formula) {
   paste(deparse(as.formula(formula), width.cutoff = 500L), collapse = " ")
+}
+
+# Columns that any comps row uses as (1|Var).
+.comps_random_effects <- function(comps) {
+  unique(unlist(lapply(comps$formula, function(f) .formula_random_effect_vars(.parse_comp_formula(f)))))
 }
 
 # Extract intercept random-effect variables from (1|Var) terms.
@@ -570,7 +576,7 @@
   BiocParallel::SnowParam(workers = workernum)
 }
 
-# Build sample-level colData for edgeR/DESeq2; coerce design variables to factors.
+# Sample table for a model. Levels that were supplied are kept.
 .prepare_pseudobulk_coldata <- function(sample_metadata, design_formula) {
   md <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
   vars <- all.vars(design_formula)
@@ -578,10 +584,7 @@
   if (length(miss)) {
     stop("sample_metadata missing design variables: ", paste(miss, collapse = ", "), call. = FALSE)
   }
-  for (v in vars) {
-    if (!is.numeric(md[[v]])) md[[v]] <- factor(md[[v]])
-  }
-  md
+  .set_metadata_levels(md, .formula_random_effect_vars(design_formula))
 }
 
 # TRUE when fixed design is only ~ Condition (simple propeller).
@@ -1308,11 +1311,10 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
 }
 
 .design_heatmap_order_samples <- function(sample_metadata, formula, colnames_de) {
-  md <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
-  if (!"Code" %in% colnames(md)) {
+  if (!"Code" %in% colnames(sample_metadata)) {
     stop("sample_metadata must include Code.", call. = FALSE)
   }
-  md$Code <- as.character(md$Code)
+  md <- .set_metadata_levels(sample_metadata, .formula_random_effect_vars(.parse_comp_formula(formula)))
   md$.row_id <- seq_len(nrow(md))
   count_col <- vapply(md$Code, .design_heatmap_count_col, character(1), colnames_de = colnames_de)
   names(count_col) <- md$Code
@@ -1322,11 +1324,6 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
   if (!nrow(md)) return(NULL)
   sort_vars <- .design_heatmap_sort_vars(formula)
   sort_vars <- sort_vars[sort_vars %in% colnames(md)]
-  for (v in sort_vars) {
-    if (is.numeric(md[[v]])) next
-    present <- as.character(md[[v]])
-    md[[v]] <- factor(present, levels = unique(present))
-  }
   if (length(sort_vars)) {
     ord <- do.call(order, c(lapply(sort_vars, function(v) md[[v]]), list(md$.row_id)))
     md <- md[ord, , drop = FALSE]
@@ -1334,31 +1331,6 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
   }
   md$.count_col <- unname(count_col)
   md
-}
-
-.design_heatmap_annotation_colors <- function(md, ann_vars) {
-  pal <- c(
-    "#66C2A5", "#FC8D62", "#8DA0CB", "#E78AC3",
-    "#A6D854", "#FFD92F", "#E5C494", "#B3B3B3",
-    "#E41A1C", "#377EB8", "#4DAF4A", "#984EA3",
-    "#FF7F00", "#A65628", "#F781BF", "#999999"
-  )
-  cols <- list()
-  for (i in seq_along(ann_vars)) {
-    v <- ann_vars[[i]]
-    if (is.numeric(md[[v]])) {
-      rng <- range(md[[v]], na.rm = TRUE)
-      if (!all(is.finite(rng)) || diff(rng) == 0) rng <- c(rng[1] - 1, rng[1] + 1)
-      cols[[v]] <- circlize::colorRamp2(rng, c("#F7F7F7", "#B2182B"))
-    } else {
-      levs <- levels(md[[v]])
-      if (is.null(levs)) levs <- unique(as.character(md[[v]]))
-      start <- ((i - 1L) * 2L) %% length(pal)
-      picked <- pal[((seq_along(levs) - 1L + start) %% length(pal)) + 1L]
-      cols[[v]] <- stats::setNames(picked, levs)
-    }
-  }
-  cols
 }
 
 .design_heatmap_order_genes <- function(de_rows) {
@@ -1394,7 +1366,7 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
   .de_heatmap_set_gene_rownames(mat, de_rows$gene_symbol)
 }
 
-.design_heatmap_draw <- function(de_rows, md, ann_vars, title_lines, show_names) {
+.design_heatmap_draw <- function(de_rows, md, ann_vars, title_lines, show_names, colors) {
   mat <- .design_heatmap_scale(de_rows, md$.count_col)
   labels <- .design_heatmap_axis_labels(md$Code, md, ann_vars)
   colnames(mat) <- labels
@@ -1402,7 +1374,7 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
   rownames(ann_df) <- labels
   ha <- ComplexHeatmap::HeatmapAnnotation(
     df = ann_df,
-    col = .design_heatmap_annotation_colors(md, ann_vars),
+    col = .annotation_colors(colors, md, ann_vars),
     annotation_name_side = "left",
     annotation_name_gp = grid::gpar(fontsize = 9),
     show_legend = TRUE
@@ -1465,12 +1437,14 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
 #'   \code{gene_symbol}, \code{logFC}, and \code{rawcounts_} columns named by
 #'   sample \code{Code}.
 #' @param sample_metadata Sample table with \code{Code} and the formula
-#'   variables. Row order sets factor level order (first appearance) and the
-#'   final sample tie-break.
+#'   variables. Samples follow the factor levels, or first appearance when a
+#'   column is text, and then the row order.
 #' @param formula Formula string for this comparison.
 #' @param contrast Contrast string printed in the title. May be blank.
 #' @param label Comparison label printed in the title.
 #' @param cluster Cluster name printed in the title.
+#' @param colors Optional colors from the main run, one named set per column of
+#'   \code{sample_metadata}. By default they are made from \code{sample_metadata}.
 #' @return A list with \code{all} (a Heatmap) and \code{top} (a Heatmap, or
 #'   \code{NULL} when there are 50 or fewer genes). \code{NULL} when no sample
 #'   count columns match.
@@ -1480,7 +1454,8 @@ plot_crosscondition_design_heatmaps <- function(de_table,
                                                 formula,
                                                 contrast = "",
                                                 label = "",
-                                                cluster = "") {
+                                                cluster = "",
+                                                colors = NULL) {
   if (is.null(de_table) || !is.data.frame(de_table) || !nrow(de_table)) return(NULL)
   needed <- c("gene_symbol", "logFC")
   if (!all(needed %in% colnames(de_table))) {
@@ -1491,6 +1466,7 @@ plot_crosscondition_design_heatmaps <- function(de_table,
   if (!length(ann_vars)) return(NULL)
   md <- .design_heatmap_order_samples(sample_metadata, formula, colnames(de_table))
   if (is.null(md) || !nrow(md)) return(NULL)
+  if (is.null(colors)) colors <- .metadata_colors(.set_metadata_levels(sample_metadata))
 
   contrast <- as.character(contrast)[1]
   if (is.na(contrast) || !nzchar(contrast)) contrast <- "(not set)"
@@ -1510,7 +1486,7 @@ plot_crosscondition_design_heatmaps <- function(de_table,
       "all significant DEGs (gene names hidden; n > 50)"
     }
   )
-  ht_all <- .design_heatmap_draw(all_rows, md, ann_vars, all_title, show_all_names)
+  ht_all <- .design_heatmap_draw(all_rows, md, ann_vars, all_title, show_all_names, colors)
   ht_top <- NULL
   if (nrow(all_rows) > 50L) {
     top_rows <- .design_heatmap_order_genes(.design_heatmap_top_genes(all_rows, 25L))
@@ -1518,7 +1494,8 @@ plot_crosscondition_design_heatmaps <- function(de_table,
       ht_top <- .design_heatmap_draw(
         top_rows, md, ann_vars,
         c(title, "top 25 per logFC sign by lowest PValue"),
-        TRUE
+        TRUE,
+        colors
       )
     }
   }
@@ -2106,7 +2083,7 @@ de_across_conditions_module <- function(sobjint,
         #turn off parallelization, this step caused memory leak even on tiny datasets
         #future::plan('multisession', workers=workernum)
         
-        res <- FindMarkers(sobjsub, logfc.threshold = 0, min.pct = 0,
+        res <- Seurat::FindMarkers(sobjsub, logfc.threshold = 0, min.pct = 0,
                            ident.1 = c1, ident.2 = c0,
                            assay = assay, slot = slot,
                            group.by = 'Condition',
@@ -2542,15 +2519,15 @@ de_across_conditions_module <- function(sobjint,
 }
 
 # Proportion heatmap with a c1/c0 bar annotation. NULL when there is no row to draw.
-.composition_proportion_heatmap <- function(comp_proptab, propmat_annot, column_split, col_fun) {
+.composition_proportion_heatmap <- function(comp_proptab, propmat_annot, column_split, col_fun, bar_colors) {
   if (is.null(comp_proptab) || !nrow(comp_proptab) || !ncol(comp_proptab)) return(NULL)
   if (is.null(propmat_annot) || nrow(propmat_annot) != nrow(comp_proptab)) return(NULL)
   row_ha <- ComplexHeatmap::rowAnnotation(
     Proportions = ComplexHeatmap::anno_barplot(
       propmat_annot,
       gp = grid::gpar(
-        fill = c("firebrick", "steelblue"),
-        col = c("firebrick", "steelblue")
+        fill = bar_colors,
+        col = bar_colors
       )
     )
   )
@@ -2643,33 +2620,6 @@ de_across_conditions_module <- function(sobjint,
   invisible(TRUE)
 }
 
-.as_preflight_table <- function(x, what) {
-  if (is.character(x) && length(x) == 1L && !is.na(x)) {
-    return(.read_user_csv(x))
-  }
-  if (is.data.frame(x)) {
-    return(as.data.frame(x, stringsAsFactors = FALSE))
-  }
-  stop(what, " must be a data.frame or a path to a CSV file.", call. = FALSE)
-}
-
-# Match the report: Condition levels follow first appearance, and a missing Code
-# is Condition_Sample. This does not write the user's file.
-.prepare_preflight_metadata <- function(sample_metadata) {
-  md <- .as_preflight_table(sample_metadata, "sample_metadata")
-  if (!"Condition" %in% colnames(md)) {
-    stop("Please set sample_metadata, path to csv file with Sample column and Condition column")
-  }
-  md$Condition <- factor(md$Condition, levels = unique(as.character(md$Condition)))
-  if (!"Code" %in% colnames(md)) {
-    if (!"Sample" %in% colnames(md)) {
-      stop("Please set sample_metadata, path to csv file with Sample column and Condition column")
-    }
-    md$Code <- paste0(as.character(md$Condition), "_", md$Sample)
-  }
-  md
-}
-
 #' Check comparison setup before running the pipeline
 #'
 #' Runs the same checks [scRNAseq_pipeline_runner()] runs before integration.
@@ -2707,11 +2657,11 @@ preflight_comparisons <- function(sample_metadata, comps,
     DE_test <- if (isTRUE(Pseudobulk_mode)) "EdgeR-LRT" else "wilcox"
   }
   .check_de_test_and_packages(DE_test, Pseudobulk_mode)
-  md <- .prepare_preflight_metadata(sample_metadata)
   if (is.null(comps)) {
-    stop("Please set comps, path to csv file with c0 and c1 columns defining comparisons of conditions to use")
+    stop("Please set comps, a data frame or a path to a csv file that lists the comparisons to make.", call. = FALSE)
   }
-  comps <- .normalize_comps(.as_preflight_table(comps, "comps"))
+  comps <- .normalize_comps(.as_input_table(comps, "comps"))
+  md <- .read_sample_metadata(sample_metadata, .comps_random_effects(comps))
   .preflight_comps_design(
     sample_metadata = md,
     comps = comps,
@@ -3701,7 +3651,8 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
                                           c1,
                                           label,
                                           cluster,
-                                          category) {
+                                          category,
+                                          colors) {
   if (is.null(rows) || !nrow(rows) || is.null(de_table) || !nrow(de_table)) return(NULL)
   if (!"gene_symbol" %in% colnames(de_table)) return(NULL)
   complex_design <- .design_heatmap_is_complex(formula)
@@ -3746,7 +3697,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
     rownames(ann_df) <- labels
     top_ha <- ComplexHeatmap::HeatmapAnnotation(
       df = ann_df,
-      col = .design_heatmap_annotation_colors(md, ann_vars),
+      col = .annotation_colors(colors, md, ann_vars),
       annotation_name_side = "left",
       show_legend = TRUE
     )
@@ -3844,7 +3795,8 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
                                           sample_metadata,
                                           pwayoutdir,
                                           legacy,
-                                          cp.font.size) {
+                                          cp.font.size,
+                                          colors) {
   design <- .pathway_label_design(de_results, lab)
   subtitle <- .pathway_comparison_subtitle(lab, design)
   if (is.null(pathway_analysis_mainlist)) pathway_analysis_mainlist <- list()
@@ -3886,7 +3838,8 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
           c1 = c1,
           label = lab,
           cluster = cl,
-          category = catname
+          category = catname,
+          colors = colors
         )
         if (!is.null(one)) print(one$heatmap)
       }
@@ -3909,6 +3862,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
 #' @param sample_metadata Optional sample table. Required, with \code{de_results}, for leading-edge heatmaps.
 #' @param legacy If \code{TRUE}, each category is the previous positive and negative summary pair.
 #' @param cp.font.size Axis text size for legacy summary plots.
+#' @param colors Optional colors from the main run. See \code{plot_crosscondition_design_heatmaps()}.
 #' @return A list with \code{summary} (one ggplot per category, or a named pair when \code{legacy = TRUE})
 #'   and \code{heatmaps} (per category, per cluster: \code{heatmap} and \code{table}).
 #' @export
@@ -3917,7 +3871,8 @@ pathway_comparison_figures <- function(pathway_results,
                                        de_results = NULL,
                                        sample_metadata = NULL,
                                        legacy = FALSE,
-                                       cp.font.size = 5) {
+                                       cp.font.size = 5,
+                                       colors = NULL) {
   if (!is.data.frame(pathway_results)) {
     stop("pathway_results must be a data.frame.", call. = FALSE)
   }
@@ -3931,6 +3886,7 @@ pathway_comparison_figures <- function(pathway_results,
   summary <- stats::setNames(vector("list", length(cats)), cats)
   heatmaps <- stats::setNames(vector("list", length(cats)), cats)
   make_heatmaps <- !isTRUE(legacy) && is.data.frame(de_results) && is.data.frame(sample_metadata)
+  if (make_heatmaps && is.null(colors)) colors <- .metadata_colors(.set_metadata_levels(sample_metadata))
 
   for (catname in cats) {
     cat_rows <- sub[as.character(sub$pathway_category) == catname, , drop = FALSE]
@@ -3965,7 +3921,8 @@ pathway_comparison_figures <- function(pathway_results,
           c1 = c1,
           label = label,
           cluster = cl,
-          category = catname
+          category = catname,
+          colors = colors
         )
       }
     }
@@ -3991,6 +3948,7 @@ pathway_comparison_figures <- function(pathway_results,
 #'   parallel worker immediately before every `fgsea::fgsea()` call, so p-values
 #'   and NES are reproducible between runs and do not depend on `workernum` or
 #'   on the order in which workers pick up clusters.
+#' @param colors Optional colors from the main run. See `plot_crosscondition_design_heatmaps()`.
 #'
 #' @return A list with `pathway_results`, a flat data.frame of significant
 #'   pathways (one row per pathway, cluster, category, and comparison).
@@ -4042,7 +4000,8 @@ pathwayanalysis_crosscondition_module <- function(de_results,
                                                   saving_algorithm = "qs2",
                                                   nthreads = 1L,
                                                   legacy = FALSE,
-                                                  pathway_seed = 2022L
+                                                  pathway_seed = 2022L,
+                                                  colors = NULL
 ){
   
   
@@ -4408,7 +4367,8 @@ pathwayanalysis_crosscondition_module <- function(de_results,
       sample_metadata = sample_metadata,
       pwayoutdir = pwayoutdir,
       legacy = legacy,
-      cp.font.size = cp.font.size
+      cp.font.size = cp.font.size,
+      colors = if (is.null(colors)) .metadata_colors(.set_metadata_levels(sample_metadata)) else colors
     )
 
     one_list <- stats::setNames(list(pathway_analysis_mainlist), lab)
@@ -5027,6 +4987,8 @@ compositional_analysis_module <- function(sobjint,
     )
   }
   contrast_style <- .contrast_style(DE_test)
+  sample_metadata <- .set_metadata_levels(sample_metadata, .comps_random_effects(comps))
+  colors <- .metadata_colors(sample_metadata, sobjint@misc$scDAPP_colors)
 
   outdir_comp <- paste0(outdir_int, '/compositional_proportion_analysis/')
   dir.create(outdir_comp, recursive = T)
@@ -5276,7 +5238,8 @@ compositional_analysis_module <- function(sobjint,
             fill = fill_barplots
           )
           hmprop_comp <- .composition_proportion_heatmap(
-            comp_hm, propmat_annot, condition_vector_ordering, col_fun
+            comp_hm, propmat_annot, condition_vector_ordering, col_fun,
+            unname(colors$Condition[c(c1, c0)])
           )
         }
       } else {
@@ -5403,7 +5366,8 @@ compositional_analysis_module <- function(sobjint,
           fill = fill_barplots
         )
         hmprop_comp <- .composition_proportion_heatmap(
-          comp_hm, propmat_annot, condition_vector_ordering, col_fun
+          comp_hm, propmat_annot, condition_vector_ordering, col_fun,
+          unname(colors$Condition[c(c1, c0)])
         )
       } else {
         warning(

@@ -633,11 +633,7 @@ run_risc_integration <- function(
   )
   sobjint <- .finalize_sobjint_clusters(sobjint, config, int_clust_lab)
 
-  sobjint$Code <- factor(sobjint$Code, levels = .metadata_level_values(sample_metadata$Code))
-  sobjint$Condition <- factor(
-    as.character(sobjint$Condition),
-    levels = .metadata_level_values(sample_metadata$Condition)
-  )
+  sobjint <- .apply_sample_metadata(sobjint, sample_metadata)
 
   list(
     sobjint = sobjint,
@@ -651,11 +647,6 @@ run_risc_integration <- function(
 }
 
 # ---- Seurat v5 integration ----
-
-.metadata_level_values <- function(x) {
-  lv <- levels(x)
-  if (length(lv)) as.character(lv) else unique(as.character(x))
-}
 
 #' Join Seurat v5 split RNA layers before merge/split integration workflow.
 #' @keywords internal
@@ -898,11 +889,7 @@ run_seurat_integration <- function(
   }
 
   sobjint <- .finalize_sobjint_clusters(sobjint, config, int_clust_lab)
-  sobjint$Code <- factor(sobjint$Code, levels = .metadata_level_values(sample_metadata$Code))
-  sobjint$Condition <- factor(
-    as.character(sobjint$Condition),
-    levels = .metadata_level_values(sample_metadata$Condition)
-  )
+  sobjint <- .apply_sample_metadata(sobjint, sample_metadata)
 
   list(
     sobjint = sobjint,

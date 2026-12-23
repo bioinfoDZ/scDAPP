@@ -249,7 +249,6 @@ comparative_module <- function(
     sample_metadata, sample_column, condition_column
   )
   obj <- .subset_standardize_object_metadata(sobjint, sample_column, condition_column)
-  obj <- .subset_apply_condition_from_metadata(obj, sample_metadata)
   if (!grouping_variable %in% colnames(obj@meta.data)) {
     stop("grouping_variable not in metadata: ", grouping_variable, call. = FALSE)
   }

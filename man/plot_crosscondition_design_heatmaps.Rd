@@ -10,7 +10,8 @@ plot_crosscondition_design_heatmaps(
   formula,
   contrast = "",
   label = "",
-  cluster = ""
+  cluster = "",
+  colors = NULL
 )
 }
 \arguments{
@@ -19,8 +20,8 @@ plot_crosscondition_design_heatmaps(
 sample \code{Code}.}
 
 \item{sample_metadata}{Sample table with \code{Code} and the formula
-variables. Row order sets factor level order (first appearance) and the
-final sample tie-break.}
+variables. Samples follow the factor levels, or first appearance when a
+column is text, and then the row order.}
 
 \item{formula}{Formula string for this comparison.}
 
@@ -29,6 +30,9 @@ final sample tie-break.}
 \item{label}{Comparison label printed in the title.}
 
 \item{cluster}{Cluster name printed in the title.}
+
+\item{colors}{Optional colors from the main run, one named set per column of
+\code{sample_metadata}. By default they are made from \code{sample_metadata}.}
 }
 \value{
 A list with \code{all} (a Heatmap) and \code{top} (a Heatmap, or

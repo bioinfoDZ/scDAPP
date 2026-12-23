@@ -14,7 +14,7 @@ sim_sets <- function() split(paste0("g", 1:160), rep(c("A", "B", "C", paste0("ot
 
 # A Seurat object from a sample table.
 #   effect(row): log2 change of the sets A, B and C in that sample, for example c(A = 1, B = -1)
-#   share(row):  relative number of cells in clusters 1, 2 and 3 in that sample
+#   share(row):  chance that a cell of that sample is in clusters 1, 2 and 3, as relative numbers
 sim_object <- function(md, effect = function(row) c(A = 0), share = function(row) c(1, 1, 1), cells = 66, seed = 1) {
   set.seed(seed)
   sets <- sim_sets(); genes <- unlist(sets, use.names = FALSE)
@@ -22,7 +22,7 @@ sim_object <- function(md, effect = function(row) c(A = 0), share = function(row
   parts <- lapply(seq_len(nrow(md)), function(i) {
     e <- effect(md[i, ]); mu <- base * stats::rlnorm(length(base), 0, 0.1)
     for (s in names(e)) mu[sets[[s]]] <- mu[sets[[s]]] * 2^e[[s]]
-    p <- share(md[i, ]); cluster <- rep(1:3, round(cells * p / sum(p)))
+    cluster <- rep(1:3, stats::rmultinom(1, cells, share(md[i, ])))
     counts <- matrix(stats::rnbinom(length(mu) * length(cluster), mu = mu, size = 4), length(mu),
                      dimnames = list(genes, paste(md$Code[i], seq_along(cluster), sep = "_")))
     list(counts = counts, meta = data.frame(Code = md$Code[i], cluster = cluster, row.names = colnames(counts)))

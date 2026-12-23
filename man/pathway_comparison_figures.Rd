@@ -10,7 +10,8 @@ pathway_comparison_figures(
   de_results = NULL,
   sample_metadata = NULL,
   legacy = FALSE,
-  cp.font.size = 5
+  cp.font.size = 5,
+  colors = NULL
 )
 }
 \arguments{
@@ -25,6 +26,8 @@ pathway_comparison_figures(
 \item{legacy}{If \code{TRUE}, each category is the previous positive and negative summary pair.}
 
 \item{cp.font.size}{Axis text size for legacy summary plots.}
+
+\item{colors}{Optional colors from the main run. See \code{plot_crosscondition_design_heatmaps()}.}
 }
 \value{
 A list with \code{summary} (one ggplot per category, or a named pair when \code{legacy = TRUE})

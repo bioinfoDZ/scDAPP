@@ -14,7 +14,7 @@
 }
 
 .subset_standardize_sample_metadata <- function(sample_metadata, sample_column, condition_column) {
-  md <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
+  md <- .as_input_table(sample_metadata, "sample_metadata")
   if (!"Code" %in% colnames(md)) {
     if (!sample_column %in% colnames(md)) {
       stop(
@@ -33,11 +33,7 @@
     }
     md$Condition <- md[[condition_column]]
   }
-  if (!"Sample" %in% colnames(md)) md$Sample <- md$Code
-  md$Code <- as.character(md$Code)
-  md$Sample <- as.character(md$Sample)
-  md$Condition <- as.character(md$Condition)
-  md
+  .read_sample_metadata(md)
 }
 
 .subset_standardize_object_metadata <- function(obj, sample_column, condition_column) {
@@ -50,20 +46,6 @@
   }
   obj$Code <- as.character(md[[sample_column]])
   obj$Condition <- as.character(md[[condition_column]])
-  obj
-}
-
-# Integrated objects can carry Condition as a factor whose values were dropped
-# when sample_metadata$Condition had no factor levels. Restore it from the table.
-.subset_apply_condition_from_metadata <- function(obj, sample_metadata) {
-  code <- as.character(obj$Code)
-  cond <- as.character(sample_metadata$Condition)[
-    match(code, as.character(sample_metadata$Code))
-  ]
-  if (anyNA(cond)) {
-    stop("sample_metadata is missing Condition for some cells.", call. = FALSE)
-  }
-  obj$Condition <- cond
   obj
 }
 
@@ -146,12 +128,9 @@
       call. = FALSE
     )
   }
-  obj$Code <- factor(as.character(obj$Code), levels = as.character(md$Code))
-  cond_levels <- unique(as.character(md$Condition))
-  obj$Condition <- factor(as.character(obj$Condition), levels = cond_levels)
-  md$Code <- as.character(md$Code)
-  md$Condition <- as.character(md$Condition)
-  list(obj = obj, sample_metadata = md)
+  # Older objects have no covariate columns, and may have lost the values of Condition
+  md <- .set_metadata_levels(md)
+  list(obj = .apply_sample_metadata(obj, md), sample_metadata = md)
 }
 
 .subset_check_comps <- function(sample_metadata, comps) {
@@ -743,7 +722,7 @@
       obj, reduction = reduction, group.by = cluster_column, label = TRUE, repel = TRUE
     ),
     condition = Seurat::DimPlot(
-      obj, reduction = reduction, group.by = "Condition"
+      obj, reduction = reduction, group.by = "Condition", cols = obj@misc$scDAPP_colors$Condition
     ),
     code = Seurat::DimPlot(
       obj, reduction = reduction, group.by = "Code"
@@ -885,7 +864,6 @@ subset_module <- function(
     sample_metadata, sample_column, condition_column
   )
   obj <- .subset_standardize_object_metadata(sobjint, sample_column, condition_column)
-  obj <- .subset_apply_condition_from_metadata(obj, sample_metadata)
   if (
     !is.null(cluster_column) &&
     cluster_column %in% colnames(obj@meta.data)
@@ -996,6 +974,8 @@ subset_module <- function(
       saving_algorithm = saving_algorithm
     )
     obj <- int_res$sobjint
+    # Same colors as the object this subset came from
+    obj@misc$scDAPP_colors <- .metadata_colors(sample_metadata, sobjint@misc$scDAPP_colors)
     cfg <- int_res$config
     cluster_col <- int_res$int_clust_lab
     pcs_use <- cfg$pcs_int
