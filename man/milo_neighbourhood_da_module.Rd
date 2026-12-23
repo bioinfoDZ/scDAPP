@@ -45,8 +45,7 @@ any covariates named in \code{comps$formula}.}
 \code{cluster_reduction} when missing or non-numeric. Capped at the number
 of columns in that reduction.}
 
-\item{DE_test}{Contrast grammar. EdgeR / Dream use coefficient expressions.
-DESeq2 triples and \code{name=} are translated onto those coefficients.}
+\item{DE_test}{The pipeline's pseudobulk \code{DE_test}. Milo reads contrasts the same way for all of them.}
 
 \item{milo_k}{\code{"auto"} or a positive integer.}
 

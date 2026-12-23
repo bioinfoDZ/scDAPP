@@ -85,8 +85,8 @@ method re-integrates. \code{TRUE} re-integrates RISC as well.}
 \item{DE_test}{Differential expression test, passed to
 \code{de_across_conditions_module()}. \code{NULL} uses that module's
 default: \code{EdgeR-LRT} when \code{Pseudobulk_mode} is \code{TRUE},
-\code{wilcox} when \code{FALSE}. Pseudobulk choices are \code{DESeq2},
-\code{DESeq2-LRT}, \code{EdgeR}, \code{EdgeR-LRT}, \code{EdgeR-QLF}, and
+\code{wilcox} when \code{FALSE}. Pseudobulk choices are \code{EdgeR-LRT},
+\code{EdgeR-QLF}, \code{DESeq2}, and
 \code{Dream} (\code{Dream} requires \code{variancePartition} and a
 \code{(1|var)} term in \code{comps$formula}). Single-cell choices are any
 \code{test.use} value from \code{Seurat::FindMarkers} except \code{roc}.}

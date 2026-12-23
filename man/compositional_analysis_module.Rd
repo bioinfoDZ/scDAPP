@@ -30,8 +30,7 @@ compositional_analysis_module(
 
 \item{fill_barplots}{T/F, whether to "fill" the annotation barplots on the side of the heatmap, normalizing to 1; default = T}
 
-\item{DE_test}{string, same as pipeline DE_test; selects contrast grammar for propeller
-(\code{edger_expr} for EdgeR*/Dream, \code{deseq2} for DESeq2*). Default \code{"EdgeR-LRT"}.}
+\item{DE_test}{string, same as pipeline DE_test. Default \code{"EdgeR-LRT"}.}
 }
 \value{
 A list with \code{composition_results} (flat data.frame: one row per cluster x comparison),

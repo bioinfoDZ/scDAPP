@@ -184,6 +184,9 @@
   as.formula(f_chr)
 }
 
+# Pseudobulk DE tests. All of them take the same formulas and contrasts. Only Dream takes (1|var).
+.pseudobulk_de_tests <- c("EdgeR-LRT", "EdgeR-QLF", "DESeq2", "Dream")
+
 # Enforce Dream vs edgeR/DESeq2 pairing rules for a comps formula.
 .validate_de_formula <- function(DE_test, formula) {
   has_re <- .formula_has_random_effect(formula)
@@ -197,7 +200,7 @@
     }
     return(invisible(TRUE))
   }
-  if (DE_test %in% c("EdgeR", "EdgeR-LRT", "EdgeR-QLF", "DESeq2", "DESeq2-LRT") && has_re) {
+  if (DE_test %in% .pseudobulk_de_tests && has_re) {
     stop(
       "comps$formula includes a random effect (", .formula_chr(formula), "). ",
       "Use DE_test = 'Dream' for paired mixed-model DE, or remove (1|var) for edgeR/DESeq2.",
@@ -222,7 +225,7 @@
         call. = FALSE
       )
     }
-  } else if (DE_test %in% c("EdgeR", "EdgeR-LRT", "EdgeR-QLF", "DESeq2", "DESeq2-LRT") && has_any_re) {
+  } else if (DE_test %in% .pseudobulk_de_tests && has_any_re) {
     stop(
       "At least one comps$formula includes (1|var). ",
       "Use DE_test = 'Dream' for paired mixed-model DE, or remove random effects for edgeR/DESeq2.",
@@ -233,58 +236,9 @@
   invisible(TRUE)
 }
 
-# Soft check that a parsed contrast is estimable under a design matrix / resultsNames.
-.validate_contrast_for_design <- function(parsed, design_or_names, style,
-                                          context = "") {
-  cn <- if (is.matrix(design_or_names) || is.data.frame(design_or_names)) {
-    colnames(design_or_names)
-  } else {
-    as.character(design_or_names)
-  }
-  prefix <- if (nzchar(context)) paste0(context, ": ") else ""
-  if (identical(style, "edger_expr")) {
-    invisible(.edger_expr_to_vector(
-      matrix(0, nrow = 1, ncol = length(cn), dimnames = list(NULL, cn)),
-      parsed$edger_expr
-    ))
-    return(invisible(TRUE))
-  }
-  if (identical(style, "deseq2")) {
-    if (!is.null(parsed$deseq_name)) {
-      nm <- parsed$deseq_name
-      candidates <- unique(c(
-        nm,
-        gsub("\\.", ":", nm, fixed = FALSE),
-        gsub(":", ".", nm, fixed = TRUE)
-      ))
-      if (!any(candidates %in% cn)) {
-        stop(
-          prefix, "contrast name='", nm,
-          "' not in design/resultsNames: ", paste(cn, collapse = ", "),
-          call. = FALSE
-        )
-      }
-      return(invisible(TRUE))
-    }
-    trip <- parsed$deseq_triple
-    num_col <- paste0(trip[1], trip[2])
-    denom_col <- paste0(trip[1], trip[3])
-    # Treatment coding often drops the reference level column; presence of either
-    # side (or both) is enough for preflight on full metadata. Per-cluster may still fail.
-    if (!(num_col %in% cn) && !(denom_col %in% cn) &&
-        !(trip[1] %in% cn)) {
-      # Also accept factor name alone when contrast uses results() contrast= API
-      # which does not require both columns in resultsNames.
-      warning(
-        prefix, "contrast ", paste(trip, collapse = ";"),
-        " may not map cleanly to columns ", paste(cn, collapse = ", "),
-        " (often OK for DESeq2 results(contrast=); check per-cluster).",
-        call. = FALSE
-      )
-    }
-    return(invisible(TRUE))
-  }
-  invisible(TRUE)
+# Soft check that a parsed contrast is estimable under a design matrix.
+.validate_contrast_for_design <- function(parsed, design) {
+  invisible(.edger_expr_to_vector(design, parsed$edger_expr))
 }
 
 #' Preflight comps formulas/contrasts against sample metadata and DE_test
@@ -341,28 +295,6 @@
   }
   comps <- .apply_contrast_defaults(comps, DE_test)
 
-  if (identical(DE_test, "EdgeR") && isTRUE(check_de_formula_rules)) {
-    for (i in seq_len(nrow(comps))) {
-      f <- .parse_comp_formula(comps$formula[i])
-      if (!.is_simple_condition_design(f)) {
-        stop(
-          "DE_test='EdgeR' (exactTest) requires formula ~ Condition only ",
-          "(row ", i, " label=", comps$label[i],
-          "). Use EdgeR-LRT or EdgeR-QLF for covariates.",
-          call. = FALSE
-        )
-      }
-    }
-    n_cond <- length(unique(md$Condition))
-    if (n_cond > 2L) {
-      warning(
-        "DE_test='EdgeR' with >2 Condition levels: pipeline will use glmLRT ",
-        "for multi-level designs (exactTest is 2-group only).",
-        call. = FALSE
-      )
-    }
-  }
-
   for (i in seq_len(nrow(comps))) {
     f <- .parse_comp_formula(comps$formula[i])
     fixed <- .fixed_effects_formula(f)
@@ -396,28 +328,11 @@
       )
     } else if (identical(style, "edger_expr")) {
       tryCatch(
-        .validate_contrast_for_design(
-          parsed, design, style,
-          context = paste0("comps row ", i, " (", comps$label[i], ")")
-        ),
+        .validate_contrast_for_design(parsed, design),
         error = function(e) {
           warning(
             conditionMessage(e),
             " — may still succeed under Dream cell-means coding or fail only in sparse clusters.",
-            call. = FALSE
-          )
-        }
-      )
-    } else if (identical(style, "deseq2") && !is.null(parsed$deseq_name)) {
-      tryCatch(
-        .validate_contrast_for_design(
-          parsed, design, style,
-          context = paste0("comps row ", i, " (", comps$label[i], ")")
-        ),
-        error = function(e) {
-          warning(
-            conditionMessage(e),
-            " — DESeq2 resultsNames may use '.' instead of ':'; check after fit.",
             call. = FALSE
           )
         }
@@ -516,7 +431,7 @@
       if (!use_simple) {
         stop(
           "Propeller with covariates, interactions, pairing, or >2 Condition levels ",
-          "requires DE_test with EdgeR or DESeq2 contrast grammar. Got DE_test='",
+          "requires a pseudobulk DE_test. Got DE_test='",
           DE_test, "' for comparison '", lab, "'.",
           call. = FALSE
         )
@@ -564,29 +479,14 @@
   invisible(TRUE)
 }
 
-# Contrast style by DE_test: EdgeR/Dream use design-coef expressions; DESeq2 uses
-# Factor;num;denom or name=resultsName; Wilcox ignores contrast.
+# Every pseudobulk test reads contrasts the same way. Single-cell tests ignore them.
 .contrast_style <- function(DE_test) {
-  if (identical(DE_test, "Dream") ||
-      DE_test %in% c("EdgeR", "EdgeR-LRT", "EdgeR-QLF")) {
-    return("edger_expr")
-  }
-  if (DE_test %in% c("DESeq2", "DESeq2-LRT")) {
-    return("deseq2")
-  }
-  "ignore"
+  if (DE_test %in% .pseudobulk_de_tests) "edger_expr" else "ignore"
 }
 
 .default_contrast <- function(c0, c1, style, condition_col = "Condition") {
-  c0 <- as.character(c0)[1]
-  c1 <- as.character(c1)[1]
-  if (identical(style, "deseq2")) {
-    return(paste(condition_col, c1, c0, sep = ";"))
-  }
-  if (identical(style, "edger_expr")) {
-    return(paste0(condition_col, c1, " - ", condition_col, c0))
-  }
-  NA_character_
+  if (!identical(style, "edger_expr")) return(NA_character_)
+  paste0(condition_col, as.character(c1)[1], " - ", condition_col, as.character(c0)[1])
 }
 
 .is_blank_contrast <- function(contrast_entry) {
@@ -595,77 +495,34 @@
        (is.na(contrast_entry) || !nzchar(trimws(as.character(contrast_entry)))))
 }
 
-# Parse comps$contrast into a structured list for the active style.
-# Returns list(style, display, edger_expr=NULL, deseq_triple=NULL, deseq_name=NULL).
+# DESeq2-style contrasts are gone. Show the same comparison in the style that every test uses.
+.stop_if_deseq2_contrast <- function(contrast) {
+  parts <- trimws(strsplit(contrast, ";", fixed = TRUE)[[1]])
+  new <- if (length(parts) == 3L) {
+    paste0(parts[1], parts[2], " - ", parts[1], parts[3])
+  } else if (grepl("^name\\s*=", contrast)) {
+    gsub(".", ":", trimws(sub("^name\\s*=", "", contrast)), fixed = TRUE)
+  }
+  if (is.null(new)) return(invisible())
+  stop(
+    "'", contrast, "' is a DESeq2-style contrast. Every test now reads contrasts the same way. ",
+    "Write '", new, "' instead.",
+    call. = FALSE
+  )
+}
+
+# Parse comps$contrast. Returns list(style, display, edger_expr).
 .parse_contrast <- function(contrast_entry, c0, c1, style,
                             condition_col = "Condition") {
   if (identical(style, "ignore")) {
-    return(list(
-      style = "ignore",
-      display = NA_character_,
-      edger_expr = NULL,
-      deseq_triple = NULL,
-      deseq_name = NULL
-    ))
+    return(list(style = "ignore", display = NA_character_, edger_expr = NULL))
   }
   if (.is_blank_contrast(contrast_entry)) {
     contrast_entry <- .default_contrast(c0, c1, style, condition_col)
   }
   raw <- trimws(as.character(contrast_entry)[1])
-
-  if (identical(style, "deseq2")) {
-    if (grepl("^name\\s*=", raw, ignore.case = TRUE)) {
-      nm <- sub("^name\\s*=\\s*", "", raw, ignore.case = TRUE)
-      nm <- trimws(nm)
-      if (!nzchar(nm)) {
-        stop("DESeq2 contrast 'name=' is empty.", call. = FALSE)
-      }
-      return(list(
-        style = "deseq2",
-        display = paste0("name=", nm),
-        edger_expr = NULL,
-        deseq_triple = NULL,
-        deseq_name = nm
-      ))
-    }
-    parts <- if (length(contrast_entry) == 3L) {
-      as.character(contrast_entry)
-    } else {
-      strsplit(raw, ";", fixed = TRUE)[[1]]
-    }
-    parts <- trimws(parts)
-    if (length(parts) != 3L) {
-      stop(
-        "DESeq2 contrast must be 'Factor;numerator;denominator' or ",
-        "'name=ResultsName'. Got: ", raw,
-        call. = FALSE
-      )
-    }
-    return(list(
-      style = "deseq2",
-      display = paste(parts, collapse = ";"),
-      edger_expr = NULL,
-      deseq_triple = parts,
-      deseq_name = NULL
-    ))
-  }
-
-  # edger_expr style — semicolon triples are DESeq2 grammar; reject here
-  if (grepl(";", raw, fixed = TRUE)) {
-    stop(
-      "EdgeR/Dream contrast must be a design-coefficient expression ",
-      "(e.g. 'ConditionKO - ConditionControl' or 'ConditionA:BatchB'), ",
-      "not a DESeq2 semicolon triple. Got: ", raw,
-      call. = FALSE
-    )
-  }
-  list(
-    style = "edger_expr",
-    display = raw,
-    edger_expr = raw,
-    deseq_triple = NULL,
-    deseq_name = NULL
-  )
+  .stop_if_deseq2_contrast(raw)
+  list(style = "edger_expr", display = raw, edger_expr = raw)
 }
 
 # Apply style-specific defaults onto comps$contrast (mutates display strings).
@@ -713,32 +570,6 @@
   BiocParallel::SnowParam(workers = workernum)
 }
 
-# Backward-compatible: always returns DESeq2-style character triple.
-.parse_comp_contrast <- function(contrast_entry, c1, c0, condition_col = "Condition") {
-  if (.is_blank_contrast(contrast_entry)) {
-    return(c(condition_col, as.character(c1), as.character(c0)))
-  }
-  if (length(contrast_entry) == 3L) return(as.character(contrast_entry))
-  raw <- trimws(as.character(contrast_entry)[1])
-  if (grepl("^name\\s*=", raw, ignore.case = TRUE)) {
-    stop(
-      "Contrast uses DESeq2 name= form; call .parse_contrast(..., style='deseq2') instead.",
-      call. = FALSE
-    )
-  }
-  parts <- strsplit(raw, ";", fixed = TRUE)[[1]]
-  if (length(parts) == 3L) return(trimws(parts))
-  # EdgeR expr: fall back to Condition;c1;c0 for callers that need a triple
-  if (grepl("\\s*-\\s*", raw)) {
-    return(c(condition_col, as.character(c1), as.character(c0)))
-  }
-  stop(
-    "contrast must be semicolon-separated Factor;num;denom for this helper. Got: ",
-    raw,
-    call. = FALSE
-  )
-}
-
 # Build sample-level colData for edgeR/DESeq2; coerce design variables to factors.
 .prepare_pseudobulk_coldata <- function(sample_metadata, design_formula) {
   md <- as.data.frame(sample_metadata, stringsAsFactors = FALSE)
@@ -753,107 +584,11 @@
   md
 }
 
-# TRUE when fixed design is only ~ Condition (required for edgeR exactTest / simple propeller).
+# TRUE when fixed design is only ~ Condition (simple propeller).
 .is_simple_condition_design <- function(design_formula) {
   fixed <- .fixed_effects_formula(design_formula)
   tl <- attr(terms(fixed), "term.labels")
   length(tl) == 1L && tl[[1]] == "Condition"
-}
-
-# DESeq2-LRT reduced model: drop Condition terms, keep covariates (e.g. ~ Batch).
-# Kept for backward-compatible callers; prefer .deseq2_reduced_for_contrast().
-.make_reduced_formula <- function(design_formula) {
-  fixed <- .fixed_effects_formula(design_formula)
-  labels <- attr(terms(fixed), "term.labels")
-  keep <- labels[!grepl("Condition", labels, fixed = TRUE)]
-  if (!length(keep)) return(as.formula("~ 1"))
-  as.formula(paste("~", paste(keep, collapse = " + ")))
-}
-
-# Nested reduced formula for DESeq2-LRT from a parsed DESeq2 contrast.
-# Triple Factor;num;denom -> drop that factor (and interactions containing it).
-# name= with '.' (interaction resultsName) -> drop all interaction (:) terms.
-.deseq2_reduced_for_contrast <- function(full_formula, parsed) {
-  fixed <- .fixed_effects_formula(full_formula)
-  labels <- attr(terms(fixed), "term.labels")
-  if (!length(labels)) return(as.formula("~ 1"))
-
-  if (!is.null(parsed$deseq_name)) {
-    # Interaction coefficient -> additive reduced model
-    if (grepl("\\.", parsed$deseq_name, fixed = FALSE) ||
-        grepl(":", parsed$deseq_name, fixed = TRUE)) {
-      keep <- labels[!grepl(":", labels, fixed = TRUE)]
-      if (!length(keep)) return(as.formula("~ 1"))
-      return(as.formula(paste("~", paste(keep, collapse = " + "))))
-    }
-    # Single main-effect resultsName: drop the factor prefix before first level
-    # Best-effort: drop terms that are pure interactions only if name has no '.'
-    # For non-interaction name=, fall through to dropping Condition if present.
-    fac <- sub("^([^A-Z]*[A-Za-z.][A-Za-z0-9_.]*).*", "\\1", parsed$deseq_name)
-    # Prefer matching a known term label that prefixes the name
-    hit <- labels[vapply(labels, function(lb) {
-      !grepl(":", lb, fixed = TRUE) && startsWith(parsed$deseq_name, lb)
-    }, logical(1))]
-    if (length(hit)) {
-      fac <- hit[[1]]
-      keep <- labels[labels != fac & !grepl(paste0("(^|:)", fac, "(:|$)"), labels)]
-      if (!length(keep)) return(as.formula("~ 1"))
-      return(as.formula(paste("~", paste(keep, collapse = " + "))))
-    }
-  }
-
-  if (!is.null(parsed$deseq_triple)) {
-    fac <- as.character(parsed$deseq_triple[[1]])
-    # Drop main effect of fac and any interaction terms involving fac
-    keep <- labels[
-      labels != fac &
-        !grepl(paste0("(^|:)", fac, "(:|$)"), labels)
-    ]
-    if (!length(keep)) return(as.formula("~ 1"))
-    return(as.formula(paste("~", paste(keep, collapse = " + "))))
-  }
-
-  stop(
-    "Cannot build DESeq2-LRT reduced formula from contrast.",
-    call. = FALSE
-  )
-}
-
-# Shallow rebuild so nbinomLRT / DESeq(LRT) does not mutate the dispersion-fitted base.
-.copy_deseq_dds_for_lrt <- function(dds) {
-  out <- DESeq2::DESeqDataSetFromMatrix(
-    countData = DESeq2::counts(dds),
-    colData = as.data.frame(SummarizedExperiment::colData(dds)),
-    design = DESeq2::design(dds)
-  )
-  sf <- DESeq2::sizeFactors(dds)
-  if (!is.null(sf) && !anyNA(sf)) DESeq2::sizeFactors(out) <- sf
-  disp <- DESeq2::dispersions(dds)
-  if (!is.null(disp) && !anyNA(disp)) {
-    DESeq2::dispersions(out) <- disp
-  }
-  out
-}
-
-# Run / cache nested LRT for one reduced formula on a cluster's DESeq2 base fit.
-.deseq2_lrt_fit_cached <- function(fitobj, reduced_f) {
-  key <- paste(deparse(reduced_f, width.cutoff = 500L), collapse = " ")
-  if (is.null(fitobj$lrt_cache)) {
-    stop("DESeq2-LRT fit object missing lrt_cache.", call. = FALSE)
-  }
-  if (!exists(key, envir = fitobj$lrt_cache, inherits = FALSE)) {
-    dds_work <- .copy_deseq_dds_for_lrt(fitobj$dds)
-    dds_lrt <- DESeq2::DESeq(
-      dds_work, test = "LRT", reduced = reduced_f, quiet = TRUE
-    )
-    assign(key, dds_lrt, envir = fitobj$lrt_cache)
-  }
-  get(key, envir = fitobj$lrt_cache, inherits = FALSE)
-}
-
-# DESeq2 dislikes hyphens in factor level names.
-.sanitize_deseq2_levels <- function(x) {
-  gsub("-", "_", as.character(x), fixed = TRUE)
 }
 
 # EdgeR-style expression -> numeric contrast vector aligned to colnames(design).
@@ -911,17 +646,6 @@
   )
 }
 
-# Map EdgeR-style contrast expression string to numeric glmLRT contrast.
-.edgR_contrast_vector <- function(design, contrast) {
-  if (is.character(contrast) && length(contrast) == 1L) {
-    return(.edger_expr_to_vector(design, contrast))
-  }
-  stop(
-    "EdgeR contrast must be a single design-coefficient expression string.",
-    call. = FALSE
-  )
-}
-
 # Fraction of cells expressing each gene (handles sparse or dense assay matrices).
 .pct_cells_expressing <- function(mat, cells) {
   if (length(cells) == 0) return(rep(0, nrow(mat)))
@@ -965,34 +689,20 @@
 }
 
 # Ranked gene weights for downstream GSEA: -log10(p) * sign(LFC), with underflow fix.
+# DESeq2 gives no p-value to genes with an outlier count. They stay in the table without a weight.
 .add_pseudobulk_gene_weights <- function(res, lfc_col, pval_col) {
-  scores <- -log10(res[[pval_col]])
-  scores <- scores * sign(res[[lfc_col]])
-  names(scores) <- res$gene_symbol
-  scores <- sort(scores, decreasing = TRUE)
-  logFC_vec <- res[[lfc_col]]
-  names(logFC_vec) <- res$gene_symbol
-  scores <- scDAPP::fix_underflow(scores, logFC_vec)
-  scores <- scores[match(res$gene_symbol, names(scores))]
-  res$weight <- scores
+  known <- !is.na(res[[pval_col]]) & !is.na(res[[lfc_col]])
+  logFC_vec <- stats::setNames(res[[lfc_col]][known], res$gene_symbol[known])
+  scores <- stats::setNames(-log10(res[[pval_col]][known]) * sign(logFC_vec), names(logFC_vec))
+  scores <- scDAPP::fix_underflow(sort(scores, decreasing = TRUE), logFC_vec)
+  res$weight <- scores[match(res$gene_symbol, names(scores))]
   res[order(res$weight, decreasing = TRUE), , drop = FALSE]
 }
 
 # Resolved contrast as a single string for output columns.
-.format_comp_contrast_string <- function(contrast_entry, c1, c0, DE_test = NULL) {
-  if (is.null(DE_test)) {
-    # Prefer storing whatever was already resolved / written on comps
-    if (!.is_blank_contrast(contrast_entry)) {
-      return(trimws(as.character(contrast_entry)[1]))
-    }
-    return(paste(.parse_comp_contrast(contrast_entry, c1, c0), collapse = ";"))
-  }
-  style <- .contrast_style(DE_test)
-  parsed <- .parse_contrast(contrast_entry, c0, c1, style)
-  if (identical(style, "ignore") || is.na(parsed$display)) {
-    return(paste0("c1=", c1, ";c0=", c0))
-  }
-  parsed$display
+.format_comp_contrast_string <- function(contrast_entry, c1, c0) {
+  if (.is_blank_contrast(contrast_entry)) return(paste0("c1=", c1, ";c0=", c0))
+  trimws(as.character(contrast_entry)[1])
 }
 
 # Bind per-cluster DE tables into one long data.frame.
@@ -1881,7 +1591,7 @@ plot_crosscondition_design_heatmaps <- function(de_table,
 #'   \code{c2} is renamed to \code{c0}.
 #' @param grouping_variable string, column name of identity in Seurat object meta.data to stratify DE by. For example, clusters or celltype. Will perform A vs B DE in each of these groupings. Default is "seurat_clusters". It is not mandatory, but will use factor level ordering of this variable in the meta.data to control analysis order, and if not will sort by alphanumeric order (cluster 1, then 2, cluster A, then B, etc)
 #' @param Pseudobulk_mode T/F. Sets the cross-conditional analysis mode. TRUE uses pseudobulk EdgeR for DE testing and propeller for compositional analysis. FALSE uses single-cell wilcox test within Seurat for DE testing and 2-prop Z test within the `prop.test()` function for compositional analysis.
-#' @param DE_test a string, default is 'EdgeR-LRT' when Pseudobulk_mode is set to True, or 'wilcox' when Pseudobulk_mode is False. Can be "DESeq2", "DESeq2-LRT", "EdgeR", "EdgeR-LRT", "EdgeR-QLF", or "Dream" for pseudobulk (Dream requires \code{variancePartition} and a \code{(1|var)} term in \code{comps$formula}), or any of the tests supported by the "test.use" argument in the FindMarkers function in Seurat; see `?Seurat::FindMarkers` for more. Note the Seurat "roc" test is not included, and some additional packages like DESeq2 may require installation.
+#' @param DE_test a string, default is 'EdgeR-LRT' when Pseudobulk_mode is set to True, or 'wilcox' when Pseudobulk_mode is False. Can be "EdgeR-LRT", "EdgeR-QLF", "DESeq2", or "Dream" for pseudobulk (Dream requires \code{variancePartition} and a \code{(1|var)} term in \code{comps$formula}), or any of the tests supported by the "test.use" argument in the FindMarkers function in Seurat; see `?Seurat::FindMarkers` for more. Note the Seurat "roc" test is not included, and some additional packages like DESeq2 may require installation.
 #' @param outdir_int optional path to save CSVs under
 #'   \code{differentialexpression_crosscondition/}. Writes
 #'   natural method output column names to \code{{params}_all.csv},
@@ -1958,6 +1668,7 @@ de_across_conditions_module <- function(sobjint,
     if(Pseudobulk_mode == T){DE_test = 'EdgeR-LRT'}
     if(Pseudobulk_mode == F){DE_test = 'wilcox'}
   }
+  .check_de_test_and_packages(DE_test, Pseudobulk_mode)
   if (missing(workernum) || is.null(workernum)) workernum <- 1L
   workernum <- as.integer(workernum)[1]
   if (is.na(workernum) || workernum < 1L) workernum <- 1L
@@ -1967,14 +1678,6 @@ de_across_conditions_module <- function(sobjint,
   if (isTRUE(Pseudobulk_mode)) {
     .preflight_comps_design(sample_metadata, comps, DE_test, Pseudobulk_mode = TRUE)
     .validate_comps_de_formulas(comps, DE_test)
-    if (identical(DE_test, "Dream") &&
-        !requireNamespace("variancePartition", quietly = TRUE)) {
-      stop(
-        "DE_test = 'Dream' requires the Bioconductor package variancePartition. ",
-        "Install with BiocManager::install('variancePartition').",
-        call. = FALSE
-      )
-    }
   } else {
     .preflight_comps_design(sample_metadata, comps, DE_test, Pseudobulk_mode = FALSE)
   }
@@ -2091,8 +1794,8 @@ de_across_conditions_module <- function(sobjint,
     # Group comps rows that share the same formula (e.g. ~ Condition + Batch).
     # For each formula: fit once per cluster on ALL samples, then extract each
     # comps contrast (c1 vs c0) without re-subsetting counts.
-    is_edger <- DE_test %in% c('EdgeR', 'EdgeR-LRT', 'EdgeR-QLF')
-    is_deseq <- DE_test %in% c('DESeq2', 'DESeq2-LRT')
+    is_edger <- DE_test %in% c('EdgeR-LRT', 'EdgeR-QLF')
+    is_deseq <- identical(DE_test, 'DESeq2')
     is_dream <- identical(DE_test, "Dream")
     if (is_edger) require(edgeR)
     if (is_deseq) require(DESeq2)
@@ -2207,31 +1910,12 @@ de_across_conditions_module <- function(sobjint,
                   )
                 }
               } else {
-                col_dds <- fit_coldata
-                vars <- all.vars(fixed_formula)
-                for (v in vars) {
-                  if (is.factor(col_dds[[v]])) {
-                    levels(col_dds[[v]]) <- .sanitize_deseq2_levels(levels(col_dds[[v]]))
-                  }
-                }
-                dds <- DESeqDataSetFromMatrix(gem, col_dds, design = fixed_formula)
-                if (DE_test == 'DESeq2-LRT') {
-                  # Size factors + dispersions only; nested LRT runs per comps row at extract.
-                  dds <- DESeq2::estimateSizeFactors(dds)
-                  dds <- DESeq2::estimateDispersions(dds, quiet = TRUE)
-                  list(
-                    type = "deseq2", dds = dds, gem = gem, coldata = col_dds,
-                    use_lrt = TRUE, full_formula = fixed_formula,
-                    lrt_cache = new.env(parent = emptyenv())
-                  )
-                } else {
-                  dds <- DESeq(dds)
-                  list(
-                    type = "deseq2", dds = dds, gem = gem, coldata = col_dds,
-                    use_lrt = FALSE, full_formula = fixed_formula,
-                    lrt_cache = NULL
-                  )
-                }
+                # Same design and contrast as edgeR. The usual size factors need one gene that is
+                # present in every sample, which a sparse cluster may not have.
+                size_factors <- if (all(rowSums(gem == 0) > 0)) "poscounts" else "ratio"
+                dds <- DESeqDataSetFromMatrix(gem, fit_coldata, design = design)
+                dds <- DESeq(dds, betaPrior = FALSE, sfType = size_factors)
+                list(type = "deseq2", dds = dds, design = design, gem = gem, coldata = fit_coldata)
               }
             }, error = function(e) {
               warning(
@@ -2307,37 +1991,10 @@ de_across_conditions_module <- function(sobjint,
             colnames(rc) <- paste0('rawcounts_', colnames(rc))
             cbind(res, nc, rc)
           } else if (fitobj$type %in% c("edger", "edger_qlf")) {
-            # --- edgeR: glmLRT / glmQLFTest with contrast (or exactTest for simple 2-group) ---
-            simple <- .is_simple_condition_design(design_formula)
-            n_cond <- length(unique(fitobj$coldata$Condition))
-            
-            if (DE_test == 'EdgeR') {
-              if (!simple) {
-                warning(
-                  "EdgeR exactTest requires formula ~ Condition only; skipping cluster ",
-                  clust, " for ", lab, ". Use EdgeR-LRT or EdgeR-QLF with covariates.",
-                  call. = FALSE
-                )
-                return(NULL)
-              }
-              if (n_cond > 2L) {
-                warning("More than two Condition levels; using glmLRT (not exactTest) for ", lab, call. = FALSE)
-                cv <- .edger_expr_to_vector(fitobj$design, parsed_contrast$edger_expr)
-                lrt <- glmLRT(fitobj$fit, contrast = cv)
-                res <- as.data.frame(topTags(lrt, n = Inf))
-              } else {
-                et <- exactTest(fitobj$y, pair = c(as.character(c0), as.character(c1)))
-                res <- as.data.frame(topTags(et, n = Inf))
-              }
-            } else if (identical(DE_test, "EdgeR-QLF") || identical(fitobj$type, "edger_qlf")) {
-              cv <- .edger_expr_to_vector(fitobj$design, parsed_contrast$edger_expr)
-              qlf <- glmQLFTest(fitobj$fit, contrast = cv)
-              res <- as.data.frame(topTags(qlf, n = Inf))
-            } else {
-              cv <- .edger_expr_to_vector(fitobj$design, parsed_contrast$edger_expr)
-              lrt <- glmLRT(fitobj$fit, contrast = cv)
-              res <- as.data.frame(topTags(lrt, n = Inf))
-            }
+            # --- edgeR: glmLRT / glmQLFTest with contrast ---
+            cv <- .edger_expr_to_vector(fitobj$design, parsed_contrast$edger_expr)
+            fit_test <- if (identical(fitobj$type, "edger_qlf")) glmQLFTest else glmLRT
+            res <- as.data.frame(topTags(fit_test(fitobj$fit, contrast = cv), n = Inf))
             
             res <- cbind(rownames(res), res)
             colnames(res)[1] <- 'gene_symbol'
@@ -2351,35 +2008,18 @@ de_across_conditions_module <- function(sobjint,
             colnames(rc) <- paste0('rawcounts_', colnames(rc))
             cbind(res, nc, rc)
           } else {
-            # --- DESeq2: Wald, or per-comps-row nested LRT ---
-            dds_use <- fitobj$dds
-            if (isTRUE(fitobj$use_lrt) || identical(DE_test, "DESeq2-LRT")) {
-              full_f <- if (!is.null(fitobj$full_formula)) {
-                fitobj$full_formula
-              } else {
-                design_formula
-              }
-              reduced_f <- .deseq2_reduced_for_contrast(full_f, parsed_contrast)
-              dds_use <- .deseq2_lrt_fit_cached(fitobj, reduced_f)
-            }
-            res_args <- list(object = dds_use)
-            if (!is.null(parsed_contrast$deseq_name)) {
-              res_args$name <- parsed_contrast$deseq_name
-            } else {
-              contrast_ds <- parsed_contrast$deseq_triple
-              contrast_ds[2:3] <- .sanitize_deseq2_levels(contrast_ds[2:3])
-              res_args$contrast <- contrast_ds
-            }
-            # After nested LRT, results() keeps LRT p-values; LFC follows contrast/name.
-            res <- as.data.frame(do.call(DESeq2::results, res_args))
-            res[is.na(res$padj), "padj"] <- 1
+            # --- DESeq2: Wald test with the same contrast ---
+            cv <- .edger_expr_to_vector(fitobj$design, parsed_contrast$edger_expr)
+            # alpha tunes DESeq2's filtering of low counts to the FDR cutoff in use
+            alpha <- if (crossconditionDE_padj_thres > 0 && crossconditionDE_padj_thres < 1) crossconditionDE_padj_thres else 0.1
+            res <- as.data.frame(DESeq2::results(fitobj$dds, contrast = cv, alpha = alpha))
             res <- cbind(rownames(res), res)
             colnames(res)[1] <- 'gene_symbol'
             cellsexp <- cellsexp[match(rownames(res), cellsexp$gene), , drop = FALSE]
             res <- cbind(res, cellsexp[, -1, drop = FALSE])
             res <- .add_pseudobulk_gene_weights(res, "log2FoldChange", "pvalue")
-            nc <- counts(dds_use, normalized = TRUE)
-            rc <- counts(dds_use, normalized = FALSE)
+            nc <- counts(fitobj$dds, normalized = TRUE)
+            rc <- counts(fitobj$dds, normalized = FALSE)
             nc <- nc[match(rownames(res), rownames(nc)), , drop = FALSE]
             rc <- rc[match(rownames(res), rownames(rc)), , drop = FALSE]
             colnames(nc) <- paste0('normcounts_', colnames(nc))
@@ -2571,7 +2211,7 @@ de_across_conditions_module <- function(sobjint,
   # ---------------------------------------------------------------------------
   # Harmonize column names to edgeR-style for downstream pathway analysis
   # ---------------------------------------------------------------------------
-  if( Pseudobulk_mode == F | DE_test == 'DESeq2' | DE_test == 'DESeq2-LRT' ){
+  if( Pseudobulk_mode == F | DE_test == 'DESeq2' ){
     
     
     
@@ -2605,8 +2245,8 @@ de_across_conditions_module <- function(sobjint,
     
     
     
-    ##  REFORMAT FOR PSEUDOBULK DESEQ2 / DESEQ2-LRT CELL WILCOX TEST OUTPUT
-    if( Pseudobulk_mode == T & (DE_test == 'DESeq2' | DE_test == 'DESeq2-LRT') ){
+    ##  REFORMAT FOR PSEUDOBULK DESEQ2
+    if( Pseudobulk_mode == T & DE_test == 'DESeq2' ){
       
       
       m_bycluster_crosscondition_de_comps <- lapply(m_bycluster_crosscondition_de_comps, function(m_bycluster_crosscondition_de){
@@ -2622,10 +2262,8 @@ de_across_conditions_module <- function(sobjint,
           # res <- res[,c("gene_symbol", "avg_log2FC","p_val", "p_val_adj", "pct.1", "pct.2", "pct.diff", "weight" , counts_colnames)]
           res <- res[,c("gene_symbol", "log2FoldChange","pvalue", "padj", "pct.1", "pct.2", "pct.diff", "weight" , counts_colnames)]
           
-          #rename to match edgeR
-          colnames(res) <- c("gene_symbol", "logFC","PValue", "qvalue_bonferroni", "pct.1", "pct.2","pct.diff", "weight" , counts_colnames  )
-          
-          res$FDR <- p.adjust(res$PValue, method = 'fdr')
+          #rename to match edgeR. FDR is DESeq2's own adjusted p-value, as in the CSV
+          colnames(res) <- c("gene_symbol", "logFC","PValue", "FDR", "pct.1", "pct.2","pct.diff", "weight" , counts_colnames  )
           
           res
           
@@ -2856,40 +2494,6 @@ de_across_conditions_module <- function(sobjint,
   contr <- matrix(0, nrow = length(cn), ncol = 1)
   rownames(contr) <- cn
 
-  if (identical(style, "deseq2") && !is.null(parsed$deseq_name)) {
-    nm <- parsed$deseq_name
-    candidates <- unique(c(nm, gsub("\\.", ":", nm, fixed = FALSE),
-                           gsub(":", ".", nm, fixed = TRUE)))
-    hit <- candidates[candidates %in% cn]
-    if (!length(hit)) {
-      stop(
-        "Could not map DESeq2 name='", nm,
-        "' to propeller design columns: ", paste(cn, collapse = ", "),
-        call. = FALSE
-      )
-    }
-    colnames(contr) <- hit[1]
-    contr[hit[1], 1] <- 1
-    return(contr)
-  }
-
-  if (identical(style, "deseq2") && !is.null(parsed$deseq_triple)) {
-    contrast <- parsed$deseq_triple
-    num_col <- paste0(contrast[1], contrast[2])
-    denom_col <- paste0(contrast[1], contrast[3])
-    if (!(num_col %in% cn) || !(denom_col %in% cn)) {
-      stop(
-        "Could not map contrast ", num_col, " vs ", denom_col,
-        " to propeller design columns: ", paste(cn, collapse = ", "),
-        call. = FALSE
-      )
-    }
-    colnames(contr) <- paste0(num_col, "_vs_", denom_col)
-    contr[num_col, 1] <- 1
-    contr[denom_col, 1] <- -1
-    return(contr)
-  }
-
   # EdgeR-style expression
   cv <- .edger_expr_to_vector(design, parsed$edger_expr)
   colnames(contr) <- make.names(parsed$display)
@@ -2999,10 +2603,14 @@ de_across_conditions_module <- function(sobjint,
 # Same DE_test allow-list and package checks as scRNAseq_pipeline_runner().
 .check_de_test_and_packages <- function(DE_test, Pseudobulk_mode) {
   if (Pseudobulk_mode == TRUE) {
-    if (!DE_test %in% c("EdgeR", "EdgeR-LRT", "EdgeR-QLF", "DESeq2", "DESeq2-LRT", "Dream")) {
+    replaced <- c("EdgeR" = "'EdgeR-LRT' or 'EdgeR-QLF'", "DESeq2-LRT" = "'DESeq2', 'EdgeR-LRT' or 'EdgeR-QLF'")
+    if (DE_test %in% names(replaced)) {
+      stop("DE_test = '", DE_test, "' was removed. Use ", replaced[[DE_test]], ".", call. = FALSE)
+    }
+    if (!DE_test %in% .pseudobulk_de_tests) {
       stop(
-        "With 'Pseudobulk_mode' set to T, DE_test must be one of: 'EdgeR', 'EdgeR-LRT', 'EdgeR-QLF', 'DESeq2', 'DESeq2-LRT', 'Dream'; value ",
-        DE_test, " was passed"
+        "With 'Pseudobulk_mode' set to T, DE_test must be one of: ",
+        paste0("'", .pseudobulk_de_tests, "'", collapse = ", "), "; value ", DE_test, " was passed"
       )
     }
   }
@@ -3019,7 +2627,7 @@ de_across_conditions_module <- function(sobjint,
       stop("DE_test is set to \"MAST\". Please install MAST first.")
     }
   }
-  if (DE_test == "DESeq2" | DE_test == "DESeq2-LRT") {
+  if (DE_test == "DESeq2") {
     if (!("DESeq2" %in% rownames(utils::installed.packages()))) {
       stop("DE_test is set to \"DESeq2\". Please install DESeq2 first")
     }
@@ -4589,6 +4197,9 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           
           #input for gsea is weight named by gene
           res <- res[order(res$weight, decreasing = T),]
+          # genes without a p-value (DESeq2 outliers) cannot be ranked
+          res <- res[!is.na(res$weight), , drop = FALSE]
+          if (!nrow(res)) return(NULL)
           gl <- res$weight; names(gl) <- res$gene_symbol
           
           #clean env
@@ -5333,8 +4944,7 @@ ORA_crosscondition_module <- function(de_results,
 #' @param grouping_variable string, column name of identity in Seurat object meta.data to stratify DE by. For example, clusters or celltype. Will perform A vs B DE in each of these groupings. Default is "seurat_clusters"
 #' @param compositional_test string, which test to use, either "propeller" or "chisq"; will use chisq if not set and issue a warning
 #' @param fill_barplots T/F, whether to "fill" the annotation barplots on the side of the heatmap, normalizing to 1; default = T
-#' @param DE_test string, same as pipeline DE_test; selects contrast grammar for propeller
-#'   (\code{edger_expr} for EdgeR*/Dream, \code{deseq2} for DESeq2*). Default \code{"EdgeR-LRT"}.
+#' @param DE_test string, same as pipeline DE_test. Default \code{"EdgeR-LRT"}.
 #'
 #' @return A list with `composition_results` (flat data.frame: one row per cluster x comparison),
 #'   `composition_plots` (named list of per-comparison ComplexHeatmap objects), and

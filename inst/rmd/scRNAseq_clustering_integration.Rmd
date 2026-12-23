@@ -494,7 +494,7 @@ for (i in seq_len(nrow(comps))) {
   }
 }
 
-## Preflight formulas/contrasts vs DE_test style (EdgeR expr vs DESeq2 triple/name=)
+## Preflight formulas and contrasts
 comps <- scDAPP::preflight_comparisons(
   sample_metadata = sample_metadata,
   comps = comps,
@@ -632,11 +632,9 @@ Below is a short methods-section style description of the pipeline. More detaile
   if (isTRUE(Pseudobulk_mode)) {
     phrase <- switch(
       test,
-      "EdgeR" = "a pseudobulk edgeR likelihood ratio test",
       "EdgeR-LRT" = "a pseudobulk edgeR likelihood ratio test",
       "EdgeR-QLF" = "a pseudobulk edgeR quasi-likelihood F-test",
       "DESeq2" = "a pseudobulk DESeq2 Wald test",
-      "DESeq2-LRT" = "a pseudobulk DESeq2 likelihood ratio test",
       "Dream" = "a pseudobulk dream mixed-model test (variancePartition)",
       paste0("a pseudobulk ", test, " test")
     )

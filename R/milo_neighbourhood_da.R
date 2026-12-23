@@ -57,45 +57,15 @@
 }
 
 # Numeric contrast aligned to a treatment-coded model matrix.
-# DESeq2 triples and name= strings are translated onto EdgeR column names.
 .milo_contrast_vector <- function(design, parsed) {
-  cn <- colnames(design)
   if (identical(parsed$style, "ignore")) {
     stop(
-      "Milo uses the pseudobulk contrast grammar. DE_test is a single-cell test, ",
+      "Milo uses the pseudobulk contrasts. DE_test is a single-cell test, ",
       "which ignores comps$contrast.",
       call. = FALSE
     )
   }
-  if (identical(parsed$style, "deseq2") && !is.null(parsed$deseq_name)) {
-    nm <- parsed$deseq_name
-    candidates <- unique(c(
-      nm,
-      gsub(".", ":", nm, fixed = TRUE),
-      gsub(":", ".", nm, fixed = TRUE)
-    ))
-    hit <- candidates[candidates %in% cn]
-    if (!length(hit)) {
-      stop(
-        "Could not map DESeq2 name='", nm, "' to design columns: ",
-        paste(cn, collapse = ", "),
-        call. = FALSE
-      )
-    }
-    cv <- rep(0, length(cn))
-    cv[match(hit[1], cn)] <- 1
-    return(cv)
-  }
-  expr <- if (identical(parsed$style, "deseq2") && !is.null(parsed$deseq_triple)) {
-    trip <- parsed$deseq_triple
-    paste0(trip[[1]], trip[[2]], " - ", trip[[1]], trip[[3]])
-  } else {
-    parsed$edger_expr
-  }
-  if (is.null(expr) || !nzchar(as.character(expr)[1])) {
-    stop("Empty contrast expression.", call. = FALSE)
-  }
-  .edger_expr_to_vector(design, expr)
+  .edger_expr_to_vector(design, parsed$edger_expr)
 }
 
 # makeContrasts string for the non-zero entries of a contrast vector.
@@ -507,8 +477,7 @@
 #' @param d Number of embedding dimensions. Defaults to all columns of
 #'   \code{cluster_reduction} when missing or non-numeric. Capped at the number
 #'   of columns in that reduction.
-#' @param DE_test Contrast grammar. EdgeR / Dream use coefficient expressions.
-#'   DESeq2 triples and \code{name=} are translated onto those coefficients.
+#' @param DE_test The pipeline's pseudobulk \code{DE_test}. Milo reads contrasts the same way for all of them.
 #' @param milo_k \code{"auto"} or a positive integer.
 #' @param milo_k_max Cap used when \code{milo_k = "auto"}. Default 100.
 #' @param spatial_fdr SpatialFDR cutoff for significant neighbourhoods. Default 0.1.

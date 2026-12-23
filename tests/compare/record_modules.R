@@ -11,8 +11,8 @@ root <- Sys.getenv("SCDAPP_PKG_ROOT", unset = getwd())
 dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
 suppressPackageStartupMessages(library(scDAPP))
 suppressMessages(scDAPP::attach_scDAPP_pipeline_libraries(load_risc = FALSE, quietly = TRUE))
-# The version with one contrast language reads interactions the same way for every test
-one_language <- exists(".contrast_weights", asNamespace("scDAPP"), inherits = FALSE)
+# Up to 981863e, DESeq2 had its own way to write an interaction
+one_language <- !exists(".deseq2_lrt_fit_cached", asNamespace("scDAPP"), inherits = FALSE)
 
 obj <- scDAPP::read_scdapp_object(object)
 md <- utils::read.csv(file.path(root, "tests/private/TEST_DATA/interaction_min8_GeneSymbols/sample_metadata.csv"))
