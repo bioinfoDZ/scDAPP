@@ -48,7 +48,7 @@ test_that("a sparse cluster, where every gene has a zero, still gets DESeq2 resu
 
 test_that("DESeq2-style contrasts stop and show the new form", {
   for (test in c("DESeq2", "EdgeR-LRT")) {
-    expect_error(run_de(obj, md, transform(comps, contrast = "Condition;KO;WT"), test), "Write 'ConditionKO - ConditionWT'", fixed = TRUE)
-    expect_error(run_de(obj, md, transform(comps, contrast = "name=ConditionKO.Batchb2"), test), "Write 'ConditionKO:Batchb2'", fixed = TRUE)
+    expect_error(run_de(obj, md, transform(comps, contrast = "Condition;KO;WT"), test), "as a difference of groups: 'KO - WT'", fixed = TRUE)
+    expect_error(run_de(obj, md, transform(comps, contrast = "name=ConditionKO.Batchb2"), test), "'ConditionKO:Batchb2'", fixed = TRUE)
   }
 })

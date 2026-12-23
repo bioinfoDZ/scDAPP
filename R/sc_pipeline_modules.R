@@ -501,22 +501,6 @@
        (is.na(contrast_entry) || !nzchar(trimws(as.character(contrast_entry)))))
 }
 
-# DESeq2-style contrasts are gone. Show the same comparison in the style that every test uses.
-.stop_if_deseq2_contrast <- function(contrast) {
-  parts <- trimws(strsplit(contrast, ";", fixed = TRUE)[[1]])
-  new <- if (length(parts) == 3L) {
-    paste0(parts[1], parts[2], " - ", parts[1], parts[3])
-  } else if (grepl("^name\\s*=", contrast)) {
-    gsub(".", ":", trimws(sub("^name\\s*=", "", contrast)), fixed = TRUE)
-  }
-  if (is.null(new)) return(invisible())
-  stop(
-    "'", contrast, "' is a DESeq2-style contrast. Every test now reads contrasts the same way. ",
-    "Write '", new, "' instead.",
-    call. = FALSE
-  )
-}
-
 # Parse comps$contrast. Returns list(style, display, edger_expr).
 .parse_contrast <- function(contrast_entry, c0, c1, style,
                             condition_col = "Condition") {
