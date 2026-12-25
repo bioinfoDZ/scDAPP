@@ -44,9 +44,3 @@ test_that("the default assay of the input does not change the QC values, and the
   set.seed(4); before <- .Random.seed; a <- quiet(add_per_sample_qc_metadata(o)); expect_identical(.Random.seed, before)
   b <- quiet(add_per_sample_qc_metadata(h)); expect_gt(mean(b$percent.mito), 0); expect_equal(a$percent.mito, b$percent.mito); expect_true(all(a$Phase %in% c("G1", "S", "G2M")))
 })
-
-test_that("input columns that the integration writes itself are kept under another name", {
-  o <- sim_object(sim_metadata(Condition = c("WT", "KO"), n = 1)[1, ], cells = 30); o$Cluster <- "mine"; o$scBarcode <- "old"
-  x <- quiet(scDAPP:::.annotate_sobj_for_integration(o, data.frame(Code = "c1", Sample = "s1", Condition = "WT")))@meta.data
-  expect_equal(unique(x$input_Cluster), "mine"); expect_equal(unique(x$input_scBarcode), "old"); expect_false(any(c("Cluster", "scBarcode") %in% names(x))); expect_equal(x$Barcode, rownames(x))
-})

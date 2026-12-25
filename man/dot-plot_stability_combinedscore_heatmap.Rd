@@ -4,7 +4,7 @@
 \alias{.plot_stability_combinedscore_heatmap}
 \title{Heatmap of combined stability score over PC x resolution grid.}
 \usage{
-.plot_stability_combinedscore_heatmap(perparam, selected_params_i)
+.plot_stability_combinedscore_heatmap(perparam, marks)
 }
 \description{
 Heatmap of combined stability score over PC x resolution grid.

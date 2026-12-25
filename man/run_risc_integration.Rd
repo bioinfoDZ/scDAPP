@@ -19,7 +19,7 @@ run_risc_integration(
 )
 }
 \arguments{
-\item{mdlist}{Named list of per-sample metadata data.frames (rownames = cell barcodes).}
+\item{mdlist}{Named list of per-sample metadata data.frames (rownames = cell names).}
 
 \item{sample_metadata}{data.frame with Sample, Condition, Code.}
 

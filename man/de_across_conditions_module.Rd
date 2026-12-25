@@ -19,7 +19,8 @@ de_across_conditions_module(
   crossconditionDE_lfc_thres,
   crossconditionDE_min.pct,
   workernum = 1L,
-  crossconditionDE_min.cells = 10L
+  crossconditionDE_min.cells = 10L,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -67,6 +68,8 @@ column names for downstream code.}
 
 \item{crossconditionDE_min.cells}{integer, for pseudobulk only; a sample is used in a cluster if it has at
 least this many cells there. Default 10. With 1, every sample with cells is used.}
+
+\item{write_separate_tables}{T/F, default \code{TRUE}: also write one table per comparison and cluster (\code{<label>/<cluster>.csv}) and the numbers of DEGs per comparison (\code{<label>_numDEGs_summary.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.}
 }
 \value{
 A single harmonized data.frame with one row per gene x cluster x comparison. Metadata

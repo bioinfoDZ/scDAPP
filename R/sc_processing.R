@@ -788,22 +788,26 @@ add_per_sample_qc_metadata <- function(sobj) {
   counts[["Gene Expression"]]
 }
 
-# Reads each sample, adds the QC columns, and writes it to dir. One at a time, so that memory is needed for
-# one sample only. files: from .sample_input_files().
-.import_samples <- function(files, dir, input_seurat_obj, saving_algorithm = "qs2", nthreads = 1L) {
+# Reads each sample, names its cells, adds the QC columns, and writes it to dir. One at a time, so that memory
+# is needed for one sample only. files: from .sample_input_files(), named with the Codes.
+.import_samples <- function(files, sample_metadata, dir, input_seurat_obj, saving_algorithm = "qs2", nthreads = 1L) {
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
-  for (code in names(files)) {
+  cells <- lapply(stats::setNames(nm = names(files)), function(code) {
     message("Reading in ", code)
+    sobj <- .read_input_sample(files[[code]], sample_metadata[sample_metadata$Code == code, , drop = FALSE], input_seurat_obj)
     write_scdapp_object(
-      add_per_sample_qc_metadata(.read_input_sample(files[[code]], code, input_seurat_obj)),
+      add_per_sample_qc_metadata(sobj),
       file.path(dir, code), saving_algorithm = saving_algorithm, nthreads = nthreads
     )
-  }
+    colnames(sobj)
+  })
+  .stop_if_shared_names(cells)
   .object_files(dir, names(files), saving_algorithm)
 }
 
-# One sample as a Seurat object, named with its Code.
-.read_input_sample <- function(file, code, input_seurat_obj) {
+# One sample as a Seurat object, named with its Code. sample_row: its row of sample_metadata.
+.read_input_sample <- function(file, sample_row, input_seurat_obj) {
+  code <- as.character(sample_row$Code)
   sobj <- if (isTRUE(input_seurat_obj)) {
     read_scdapp_object(file, nthreads = 1L)
   } else {
@@ -813,8 +817,7 @@ add_per_sample_qc_metadata <- function(sobj) {
     stop("The object of sample ", code, " has no RNA assay, only ", paste(Seurat::Assays(sobj), collapse = ", "), ".", call. = FALSE)
   }
   sobj@project.name <- code
-  sobj$orig.ident <- code
-  sobj
+  .name_cells(sobj, sample_row)
 }
 
 
@@ -1214,7 +1217,7 @@ per_sample_qc_module <- function(
 #' @param sobj_path Path to the SCT/PCA RDS. Overwritten with the clustered object.
 #' @param pcs_indi Number of PCs.
 #' @param res_indi Louvain resolution.
-#' @param marker_csv Path for the \code{FindAllMarkers} CSV.
+#' @param marker_csv Path for the \code{FindAllMarkers} CSV, or \code{NULL} for none.
 #' @param verbose Passed to the Seurat calls.
 #' @return Marker data.frame with a \code{score} column.
 #' @keywords internal
@@ -1244,11 +1247,23 @@ per_sample_qc_module <- function(
   )
   m <- Seurat::FindAllMarkers(sobj, only.pos = TRUE, verbose = verbose)
   m$score <- (m$pct.1 - m$pct.2) * m$avg_log2FC
-  utils::write.csv(m, marker_csv, quote = FALSE, row.names = FALSE)
+  if (!is.null(marker_csv)) utils::write.csv(m, marker_csv, quote = FALSE, row.names = FALSE)
   write_scdapp_object(sobj, sobj_path, saving_algorithm = saving_algorithm, nthreads = 1L)
   rm(sobj)
   invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
   m
 }
 
-
+# The cluster markers of each sample, from the tables of an earlier run: the joined one, or one per sample.
+# Samples without markers get a table without rows.
+.read_sample_markers <- function(dir, codes) {
+  joined <- file.path(dir, "all_samples_clustermarkers.csv")
+  all <- if (file.exists(joined)) utils::read.csv(joined, stringsAsFactors = FALSE, colClasses = c(Sample = "character"))
+  lapply(stats::setNames(nm = as.character(codes)), function(code) {
+    own <- file.path(dir, paste0(code, "_clustermarkers.csv"))
+    if (is.null(all)) return(if (file.exists(own)) utils::read.csv(own, stringsAsFactors = FALSE) else data.frame())
+    out <- all[all$Sample == code, setdiff(names(all), "Sample"), drop = FALSE]
+    rownames(out) <- NULL
+    out
+  })
+}

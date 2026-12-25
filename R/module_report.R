@@ -53,17 +53,17 @@
 }
 
 # The objects of the stability section, from the tables that the sweep saved.
-.module_stability_data <- function(stability_dir, selected_params_i, method, pcs_int, res_int, numreps,
+.module_stability_data <- function(stability_dir, picks, method, pcs_int, res_int, numreps,
                                    propcells, pcs_auto, res_auto, risc_reference = NULL, note = "") {
   stab_mod <- integration_stability_plots_module(
-    stability_dir = stability_dir, selected_params_i = selected_params_i, label_top_k = 10L, save = FALSE
+    stability_dir = stability_dir, picks = picks, label_top_k = 10L, save = FALSE
   )
   tested <- lapply(.load_stability_tables(stability_dir = stability_dir)$perparam_meanscores$params_i, .parse_stability_param_id)
   list(
     stab_mod = stab_mod,
     stab_dims = stab_mod$plot_dims,
     int_config = resolve_integration_config(method),
-    int_auto_selection = list(pcs_int = pcs_int, res_int = res_int, sweep_dir = stability_dir),
+    int_auto_selection = list(pcs_int = pcs_int, res_int = res_int, sweep_dir = stability_dir, picks = picks),
     selected_risc_reference = risc_reference,
     stability_numreps = numreps,
     stability_propcells.perrep = propcells,

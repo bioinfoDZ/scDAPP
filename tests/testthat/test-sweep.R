@@ -16,10 +16,6 @@ test_that("failed bootstraps and combinations are reported", {
   unlink(file.path(d, "PerBootstrapClustering"), recursive = TRUE); expect_error(scDAPP:::.compute_stability_metrics(d, "PCs_1-5.res_0.3", 3), "No bootstrap clustering"); expect_error(scDAPP:::.compute_stability_metrics(d, "PCs_1-9.res_0.3", 3), "All reference clusterings")
 })
 
-test_that("cells with the same barcode in two samples stay apart", {
-  md <- data.frame(Code = c("a", "b"), scBarcode = "AAAC-1", Barcode = c("Set1_AAAC-1", "Set2_AAAC-1")); expect_equal(scDAPP:::.risc_stability_cell_ids(md), c("a_AAAC-1", "b_AAAC-1"))
-})
-
 test_that("RISC_Fast finds the neighbors of RISC", {
   skip_if_not_installed("BiocNeighbors"); set.seed(2); x <- matrix(rnorm(3000), 300); g <- scDAPP:::.risc_fast_knn_graph(x, 10); n <- FNN::get.knn(x, 10)
   old <- igraph::simplify(igraph::set_edge_attr(igraph::graph_from_data_frame(data.frame(rep(1:300, 10), as.vector(n$nn.index)), directed = FALSE), "weight", value = 1 / (1 + as.vector(n$nn.dist))))

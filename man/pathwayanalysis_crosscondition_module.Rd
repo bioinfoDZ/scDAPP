@@ -18,7 +18,8 @@ pathwayanalysis_crosscondition_module(
   nthreads = 1L,
   legacy = FALSE,
   pathway_seed = 2022L,
-  colors = NULL
+  colors = NULL,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -46,6 +47,8 @@ and NES are reproducible between runs and do not depend on \code{workernum} or
 on the order in which workers pick up clusters.}
 
 \item{colors}{Optional colors from the main run. See \code{plot_crosscondition_design_heatmaps()}.}
+
+\item{write_separate_tables}{T/F, default \code{TRUE}: also write one table per comparison, category and cluster (\code{pathwaytable.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.}
 }
 \value{
 A list with \code{pathway_results}, a flat data.frame of significant

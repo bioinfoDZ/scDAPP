@@ -67,7 +67,7 @@
   .check_formula_columns(formula, md)
   frame <- stats::model.frame(fixed, md)
   design <- stats::model.matrix(fixed, frame)
-  if (Pseudobulk_mode) .check_design(design, frame)
+  random <- .formula_random_effect_vars(formula)
 
   if (is.na(contrast)) {
     if (!"Condition" %in% names(frame)) {
@@ -80,6 +80,7 @@
     contrast <- .difference_text(row$c1, row$c0, "Condition", frame)
   }
   weights <- .contrast_weights(contrast, design, frame)
+  if (Pseudobulk_mode) .check_design(design, frame, weights, paired = length(random) > 0L)
   view <- .comparison_view(weights, frame, md)
 
   of_condition <- view$two_sided && identical(view$differs, "Condition")
@@ -102,7 +103,7 @@
     c0 = if (of_condition) view$down else NA_character_,
     c1 = if (of_condition) view$up else NA_character_,
     contrast = contrast,
-    formula = formula, fixed = fixed, random = .formula_random_effect_vars(formula),
+    formula = formula, fixed = fixed, random = random,
     frame = frame, design = design, weights = weights, view = view
   )
 }
@@ -126,16 +127,20 @@
   }
 }
 
-.check_design <- function(design, frame) {
-  if (nrow(design) <= ncol(design)) {
+# Can these samples answer the comparison? Other effects in the formula may be impossible to separate. For
+# example, C can be measured in batch 3 only, and A can still be compared with B in ~ Condition + Batch.
+# paired: the formula has (1|...). Dream then needs every effect.
+.check_design <- function(design, frame, weights, paired) {
+  used <- .independent_columns(design)
+  if (nrow(design) <= length(used)) {
     stop(
-      "The formula has ", ncol(design), " terms for ", nrow(design), " samples, which leaves nothing to ",
+      "The formula has ", length(used), " terms for ", nrow(design), " samples, which leaves nothing to ",
       "estimate variability from. Remove a covariate, or add samples.",
       call. = FALSE
     )
   }
-  used <- .independent_columns(design)
   if (length(used) == ncol(design)) return(invisible())
+  if (!paired && !is.null(.estimable_contrast(design, weights))) return(invisible())
   # Which combination of groups has no samples?
   in_term <- attr(attr(frame, "terms"), "factors") > 0
   for (j in seq_len(ncol(in_term))) {
@@ -151,6 +156,20 @@
         call. = FALSE
       )
     }
+  }
+  # Which column is mixed up with the comparison?
+  labels <- attr(attr(frame, "terms"), "term.labels")
+  mixed <- Filter(function(j) {
+    rest <- design[, attr(design, "assign") != j, drop = FALSE]
+    all(abs(weights[attr(design, "assign") == j]) < 1e-10) && !is.null(.estimable_contrast(rest, weights))
+  }, seq_along(labels))
+  if (!paired && length(mixed)) {
+    v <- labels[mixed[1]]
+    stop(
+      "This comparison cannot be separated from the effect of ", v, ". ",
+      "This happens when, for example, no ", v, " has samples on both sides of the comparison.",
+      call. = FALSE
+    )
   }
   stop(
     "The effect of ", paste(colnames(design)[-used], collapse = ", "), " cannot be separated from the rest of the formula. ",
@@ -206,11 +225,13 @@
   if (view$two_sided) {
     groups <- vapply(names(view$within), function(v) is.factor(frame[[v]]), NA)
     held <- vapply(view$within[groups], .comp_level_slug, "")
-    zero <- vapply(names(view$within)[!groups], .comp_expr_slug, "")
+    at <- vapply(names(view$within)[!groups], function(v) {
+      paste0(.comp_expr_slug(v), "_", .comp_level_slug(view$within[[v]]))
+    }, "")
     return(paste0(
       .comp_level_slug(view$up), "_vs_", .comp_level_slug(view$down),
       if (length(held)) paste0("_in_", paste(held, collapse = "_")),
-      if (length(zero)) paste0("_at_", paste0(zero, "_0", collapse = "_")),
+      if (length(at)) paste0("_at_", paste(at, collapse = "_")),
       extra
     ))
   }
@@ -304,7 +325,7 @@
 .within_text <- function(within, frame) {
   if (!length(within)) return("")
   parts <- vapply(names(within), function(v) {
-    if (!is.factor(frame[[v]])) return(paste0("at ", v, " = 0"))
+    if (!is.factor(frame[[v]])) return(paste0("at ", v, " = ", within[[v]]))
     paste0("in ", v, " = ", within[[v]], if (within[[v]] == levels(frame[[v]])[1]) " (baseline)")
   }, "")
   paste0(", ", paste(parts, collapse = ", "))

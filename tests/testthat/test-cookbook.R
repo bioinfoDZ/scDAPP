@@ -30,7 +30,8 @@ check <- function(section, samples, y, truth, directions, comps = tables[[paste(
   expect_equal(length(got$rows), length(truth))
   for (i in seq_along(truth)) {
     row <- got$rows[[i]]
-    expect_equal(sum(row$weights * qr.coef(qr(row$design), y)), truth[i], tolerance = 1e-8, info = paste(section, row$label))
+    w <- scDAPP:::.estimable_contrast(row$design, row$weights)
+    expect_equal(sum(w * qr.coef(qr(row$design[, names(w)]), y)), truth[i], tolerance = 1e-8, info = paste(section, row$label))
     expect_equal(paste(row$view$up, row$view$down, sep = " / "), directions[i], info = paste(section, row$label))
   }
 }
@@ -73,5 +74,7 @@ test_that("section 8: three factors, both ways", {
   check("8a", s, y, truth, c("WT_Treated_D3 / WT_Untreated_D3", "KO_Treated_D3 / KO_Untreated_D3", rep(ud, 4)))
   check("8b", s, y, truth, c("Treated / Untreated", "Treated / Untreated", rep(ud, 4)))
   before <- transform(s[s$Treatment == "Untreated" & s$Time == "D3", ], Time = "D0", Sample = paste0(Sample, "_0"), Code = paste0(Code, "_0"), Condition = sub("D3", "D0", Condition))
-  expect_error(check("8b", rbind(s, before), 1, 1, ud), "every combination of .*Time.*D0")
+  # with D0 listed first, the plain treatment effect would be the one on D0
+  expect_error(check("8b", rbind(before, s), 1, 1, ud), "every combination of .*Time.*D0")
+  check("8b", rbind(s, before), c(y, stats::rnorm(nrow(before))), truth, c("Treated / Untreated", "Treated / Untreated", rep(ud, 4)))
 })

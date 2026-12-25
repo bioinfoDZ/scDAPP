@@ -537,7 +537,7 @@ As in section 5, there are two ways to write these. Both use the table below, ha
 
 ### Common changes to this design
 
-- **Samples from before treatment (D0):** use 8a. The formula in 8b needs samples in every combination, and there are no treated D0 samples.
+- **Samples from before treatment (D0):** use 8a. In 8b, with D0 listed first, `Treated - Untreated` would be the effect on D0, and there are no treated D0 samples.
 - **The same mouse sampled on both days:** add a `Mouse` column, add `+ (1|Mouse)` to each formula, and set `DE_test = "Dream"`, as in [section 6](#6-paired-samples). The table gets one more column and no more rows.
 
 <br />
@@ -617,7 +617,9 @@ Except for the last one, these are errors. Preflight stops before the run starts
 | A label is missing or repeated | Give that row its own `label` |
 | A sample has a blank value in a column that a formula uses | Fill it in, or remove that sample or that column from the comparison |
 | A formula has as many terms as samples | Remove covariates, or add samples |
-| A formula needs a combination that has no samples | Compare the combined groups instead, as in [5a](#5a-compare-the-combined-groups) |
+| A comparison needs a combination that has no samples | Compare the combined groups instead, as in [5a](#5a-compare-the-combined-groups) |
+| A comparison cannot be separated from a covariate, such as a batch | Remove that covariate from `formula`, or compare groups that share it |
+| A random effect is not `(1\|column)`, such as `(Time\|Patient)` | Use `(1\|Patient)` |
 | A cluster was skipped for a comparison (Warning, not an error) | Nothing. The cluster has fewer than two samples with enough cells in one of the groups you compared, or too few samples for the formula, which is common for small or rare clusters. All other clusters and comparisons get results. |
 
 <br />

@@ -4,7 +4,10 @@
 \alias{.plot_stability_combinedscore_bar}
 \title{Bar chart of combined stability scores ranked by params_i.}
 \usage{
-.plot_stability_combinedscore_bar(perparam, selected_params_i)
+.plot_stability_combinedscore_bar(perparam, marks, cutoffs = NULL)
+}
+\arguments{
+\item{cutoffs}{Drawn as dashed lines.}
 }
 \description{
 Bar chart of combined stability scores ranked by params_i.

@@ -26,7 +26,9 @@ run_integration(
   stability_sweep_res = seq(0.1, 1.5, by = 0.2),
   stability_propcells.perrep = 0.8,
   pipeline_outdir = NULL,
-  saving_algorithm = "qs2"
+  saving_algorithm = "qs2",
+  stability_cutoffs = c(0.6, 0.75, 0.9),
+  stability_main_cutoff = 0.75
 )
 }
 \arguments{
@@ -75,13 +77,19 @@ or \code{NULL} (same as \code{"autoV2"}).}
 \item{stability_propcells.perrep}{Cell fraction per bootstrap replicate.}
 
 \item{pipeline_outdir}{Pipeline root outdir for \code{.scdapp_resume/} (default: parent of \code{outdir_int}).}
+
+\item{stability_cutoffs, stability_main_cutoff}{Which combinations of the sweep are
+used, see \code{auto_integration_cluster_params()}. The main one is integrated
+and clustered. The clusters of the others are added as columns, with their
+embedding and UMAP if they use another number of PCs.}
 }
 \value{
 List with \code{sobjint}, \code{int_clust_lab}, \code{ip}, \code{config}.
 For RISC, also \code{refscore} (legacy auto named vector or NULL),
 \code{selected_risc_reference}, and \code{risc_reference_selection}.
 All three are \code{NULL} for Seurat methods.
-When auto tuning was used, includes \code{stability} and \code{auto_selection}.
+When auto tuning was used, includes \code{stability} and \code{auto_selection},
+whose \code{picks} has the cluster column and reductions of each cutoff.
 }
 \description{
 Run multi-sample integration (dispatcher)

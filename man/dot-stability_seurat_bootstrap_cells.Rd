@@ -2,15 +2,11 @@
 % Please edit documentation in R/integration_stability.R
 \name{.stability_seurat_bootstrap_cells}
 \alias{.stability_seurat_bootstrap_cells}
-\title{Cell ids for a Seurat stability bootstrap.}
+\title{The cells of a bootstrap replicate, for all samples of a Seurat object together.}
 \usage{
 .stability_seurat_bootstrap_cells(sobj, samplecolumn, propcells.perrep)
 }
 \description{
-\code{merge()} renames colliding barcodes (\code{AAAC..._1}, \code{AAAC..._2})
-and leaves the \code{Barcode} column as the pre-merge name. Subsetting with
-that column matches no cells. Use metadata rownames, which are the names
-stored on the merged object. RISC keeps \code{.stability_subsample_cells()}
-on \code{Barcode} because each sample matrix still uses the original ids.
+The cells of a bootstrap replicate, for all samples of a Seurat object together.
 }
 \keyword{internal}

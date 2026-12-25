@@ -2,15 +2,14 @@
 % Please edit documentation in R/integration_stability.R
 \name{.plot_stability_ari_jaccard_scatter}
 \alias{.plot_stability_ari_jaccard_scatter}
-\title{Scatter of mean ARI vs mean Jaccard with top grid points labeled.}
+\title{Scatter of mean ARI vs mean Jaccard with the used grid points labeled.}
 \usage{
-.plot_stability_ari_jaccard_scatter(
-  perparam,
-  selected_params_i,
-  label_top_k = 10L
-)
+.plot_stability_ari_jaccard_scatter(perparam, marks, label_top_k = 10L)
+}
+\arguments{
+\item{label_top_k}{Number of other combinations with the highest scores to label.}
 }
 \description{
-Scatter of mean ARI vs mean Jaccard with top grid points labeled.
+Scatter of mean ARI vs mean Jaccard with the used grid points labeled.
 }
 \keyword{internal}

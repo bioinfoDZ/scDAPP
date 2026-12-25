@@ -51,9 +51,21 @@ test_that("formulas that cannot work stop before the run", {
   expect_error(do.call(fill, c(one, formula = "~ Condition + Age", list(d = transform(md, Age = replace(Age, c(2, 5), NA))))), "Age, which has no value for: s2, s5")
   expect_error(do.call(fill, c(one, formula = "~ Condition + Batch", list(d = transform(md, Batch = replace(Batch, 2, ""))))), "Batch, which has no value for: s2")
   expect_silent(do.call(fill, c(one, list(d = transform(md, Age = NA)))))
-  expect_error(do.call(fill, c(one, formula = "~ Condition + Batch", list(d = transform(md, Batch = Condition)))), "cannot be separated.*one batch")
-  expect_error(fill(formula = TG, contrast = "Drug - Vehicle", d = md[md$Condition != "Drug_KO", ]), "every combination of Treatment and Genotype. There are none for Drug \\+ KO")
+  expect_error(do.call(fill, c(one, formula = "~ Condition + Batch", list(d = transform(md, Batch = Condition)))), "cannot be separated from the effect of Batch.*no Batch has samples on both sides")
+  no_drug_ko <- md[md$Condition != "Drug_KO", ]
+  expect_error(fill(formula = TG, contrast = "Drug:KO", label = "x", d = no_drug_ko), "every combination of Treatment and Genotype. There are none for Drug \\+ KO")
+  expect_equal(fill(formula = TG, contrast = "Drug - Vehicle", d = no_drug_ko)$label, "Drug_vs_Vehicle_in_WT__formula_Treatment_by_Genotype")   # does not need it
   expect_error(fill(c0 = "Vehicle_WT", c1 = "Drug_WT", d = md[!duplicated(md$Condition), ]), "4 terms for 4 samples")
+})
+
+test_that("random effects other than (1|column) are named in the message", {
+  p <- function(f) preflight_comparisons(md, data.frame(c0 = "Vehicle_WT", c1 = "Drug_WT", formula = f), DE_test = "Dream")
+  expect_error(p("~ Condition + (Age|Batch)"), "\\(Age \\| Batch\\) is a random slope.*Use \\(1\\|Batch\\)")
+  expect_error(p("~ Condition + (1 + Age | Batch)"), "random slope")
+  expect_error(p("~ Condition + (1|Batch) + (0 + Age|Batch)"), "random slope")
+  expect_error(p("~ Condition + (1|Genotype/Batch)"), "more than one column.*Use \\(1\\|Batch\\)")
+  expect_error(p("~ Condition + 1|Batch"), "needs parentheses: \\(1\\|Batch\\)")
+  expect_error(p("~ Condition + (1|`My batch`)"), "Rename it")
 })
 
 test_that("single-cell tests need two Condition groups, and ignore the rest", {
@@ -72,10 +84,10 @@ test_that("names with hyphens, spaces and numbers work in c0/c1", {
 
 test_that("preflight explains each row", {
   text <- paste(capture_messages(preflight_comparisons(md, data.frame(
-    formula = c(TG, TG, TG, "~ Condition + Age", "~ Treatment * Age"), contrast = c("Drug - Vehicle", "Drug:KO", "Drug - Vehicle + Drug:KO", "Age", "Drug - Vehicle"), label = c("a", "b", "c", "d", "e")
+    formula = c(TG, TG, TG, "~ Condition + Age", rep("~ Treatment * Age", 3)), contrast = c("Drug - Vehicle", "Drug:KO", "Drug - Vehicle + Drug:KO", "Age", "Drug - Vehicle", "Drug - Vehicle + 50*Drug:Age", "Drug - Vehicle + 50*Drug:Age + 50*Age"), label = c("a", "b", "c", "d", "e", "f", "g")
   ))), collapse = "\n")
   for (line in c("Baselines: Condition = Vehicle_WT, Treatment = Vehicle, Genotype = WT", "Numbers, fitted as a straight-line trend: Age",
-                 "a  Drug vs Vehicle, in Genotype = WT (baseline)", "b  Drug:KO (Up / Down)", "c  Drug vs Vehicle, in Genotype = KO\n", "d  Age (Up / Down)", "e  Drug vs Vehicle, at Age = 0"))
+                 "a  Drug vs Vehicle, in Genotype = WT (baseline)", "b  Drug:KO (Up / Down)", "c  Drug vs Vehicle, in Genotype = KO\n", "d  Age (Up / Down)", "e  Drug vs Vehicle, at Age = 0", "f  Drug vs Vehicle, at Age = 50\n", "g  Drug - Vehicle + 50*Drug:Age + 50*Age (Up / Down)\n"))
     expect_true(grepl(line, paste0(text, "\n"), fixed = TRUE), info = line)
   expect_warning(quiet_msg <- suppressMessages(preflight_comparisons(md[-(1:2), ], data.frame(c0 = "Vehicle_WT", c1 = "Drug_WT"))), "fewer than two samples in Vehicle_WT")
   expect_error(suppressMessages(preflight_comparisons(md, data.frame(c0 = "Vehicle_WT", c1 = "Drug_WT", formula = "~ Condition + (1|Batch)"))), "Dream")

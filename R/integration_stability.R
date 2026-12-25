@@ -49,13 +49,15 @@
 }
 
 #' Save integrate+cluster results grouped by PC (integrate once per PC, cluster all res)
+#' @param embeddingdir Folder for the embedding of each PC count, for the full data. \code{NULL} saves none.
 #' @keywords internal
 .stability_sweep_save_params <- function(
     backend,
     params_to_run,
     savedir,
     filename_prefix = "",
-    verbose = FALSE
+    verbose = FALSE,
+    embeddingdir = NULL
 ) {
   alg <- if (is.null(backend$saving_algorithm)) "qs2" else backend$saving_algorithm
   for (pcs_k in .stability_pcs_values_from_paramfield(params_to_run)) {
@@ -70,6 +72,11 @@
       int_state <- backend$integrate_at_pcs(pcs_k)
     }, silent = !verbose)
     if (is.null(int_state)) next
+    # Before the clusterings, so that a finished set of clusterings always has its embedding
+    if (!is.null(embeddingdir)) {
+      embedding <- backend$embedding(int_state, pcs_k)
+      write_scdapp_object(embedding, file.path(embeddingdir, paste0("PCs_1-", pcs_k)), saving_algorithm = alg, nthreads = 1L)
+    }
     for (params_i in params_k) {
       out_path <- out_paths[[params_i]]
       if (file.exists(out_path)) next
@@ -127,18 +134,10 @@
   )
 }
 
-#' Select best PC/res from stability summary table
-#' @keywords internal
-.pick_best_stability_params <- function(perparam_meanscores) {
-  if (!nrow(perparam_meanscores)) {
-    stop("Stability sweep produced no parameter scores.", call. = FALSE)
-  }
-  perparam_meanscores$combinedscore <-
-    0.5 * perparam_meanscores$ARI_mean +
-    0.5 * perparam_meanscores$Jaccard_mean_of_clustermeans
-  best_row <- perparam_meanscores[which.max(perparam_meanscores$combinedscore), , drop = FALSE]
-  parsed <- .parse_stability_param_id(best_row$params_i)
-  c(parsed, list(perparam_meanscores = perparam_meanscores))
+# The first PCs of a reduction, as many as there are.
+.first_pcs <- function(obj, reduction, pcs) {
+  x <- Seurat::Embeddings(obj, reduction)
+  x[, seq_len(min(pcs, ncol(x))), drop = FALSE]
 }
 
 #' Fail fast if mclust is missing when stability auto-tuning is requested.
@@ -175,14 +174,12 @@
   )
 }
 
-#' Per-sample barcodes for a bootstrap replicate.
+#' The cells of a bootstrap replicate, for each sample.
 #'
-#' A flat \code{Barcode} set leaks across samples when the same 10x id occurs
-#' twice. Each vector here is only the cells drawn from that sample.
-#' Seurat bootstrap does not use this; it subsets by merged cell names.
+#' Samples with fewer than two cells are left out.
+#' @param meta Cell metadata, with the cell names as row names.
 #' @keywords internal
-.stability_subsample_barcodes_by_sample <- function(meta, samplecolumn, propcells.perrep) {
-  use_barcode <- "Barcode" %in% colnames(meta)
+.stability_cells_by_sample <- function(meta, samplecolumn, propcells.perrep) {
   codes <- unique(as.character(meta[[samplecolumn]]))
   out <- lapply(codes, function(code) {
     idx <- which(as.character(meta[[samplecolumn]]) == code)
@@ -190,10 +187,8 @@
     if (n < 2L) {
       return(character(0))
     }
-    size <- max(2L, round(n * propcells.perrep))
-    size <- min(size, n)
-    picked <- sample(idx, size = size, replace = FALSE)
-    if (use_barcode) as.character(meta$Barcode[picked]) else rownames(meta)[picked]
+    size <- min(max(2L, round(n * propcells.perrep)), n)
+    rownames(meta)[sample(idx, size = size, replace = FALSE)]
   })
   names(out) <- codes
   out <- out[lengths(out) >= 2L]
@@ -204,75 +199,6 @@
     )
   }
   out
-}
-
-#' Keep metadata rows whose ids are in \code{keep}.
-#'
-#' \code{keep} is one sample's ids. It is not a global barcode set.
-#' @keywords internal
-.stability_filter_sample_metadata <- function(md, keep) {
-  if (is.null(keep)) {
-    return(md)
-  }
-  keep <- as.character(keep)
-  if (!length(keep)) {
-    return(md[0, , drop = FALSE])
-  }
-  if ("Barcode" %in% colnames(md)) {
-    return(md[as.character(md$Barcode) %in% keep, , drop = FALSE])
-  }
-  md[rownames(md) %in% keep, , drop = FALSE]
-}
-
-#' Subsample cells for bootstrap (stratified by sample); keep samples with >= 2 cells
-#'
-#' Seurat stability passes metadata with \code{Barcode} removed so the returned
-#' ids are merged cell names. RISC bootstrap uses
-#' \code{.stability_subsample_barcodes_by_sample()} instead of this flat vector.
-#' @keywords internal
-.stability_subsample_cells <- function(meta, samplecolumn, propcells.perrep) {
-  use_barcode <- "Barcode" %in% colnames(meta)
-  cell_ids <- function(rows) {
-    if (use_barcode) as.character(meta$Barcode[rows]) else rownames(meta)[rows]
-  }
-  codes <- unique(as.character(meta[[samplecolumn]]))
-  subcells <- unlist(lapply(codes, function(code) {
-    idx <- which(as.character(meta[[samplecolumn]]) == code)
-    n <- length(idx)
-    if (n < 2L) {
-      return(character(0))
-    }
-    size <- max(2L, round(n * propcells.perrep))
-    size <- min(size, n)
-    cell_ids(sample(idx, size = size, replace = FALSE))
-  }), use.names = FALSE)
-  subcells <- unique(subcells)
-  if (length(subcells) < 2L) {
-    stop(
-      "Bootstrap subsample has too few cells; increase propcells.perrep or num cells.",
-      call. = FALSE
-    )
-  }
-  if (use_barcode) {
-    submd <- meta[as.character(meta$Barcode) %in% subcells, , drop = FALSE]
-  } else {
-    submd <- meta[subcells, , drop = FALSE]
-  }
-  codetab <- table(submd[[samplecolumn]])
-  if (any(codetab < 2L)) {
-    drop_codes <- names(codetab)[codetab < 2L]
-    submd <- submd[!(submd[[samplecolumn]] %in% drop_codes), , drop = FALSE]
-  }
-  if (length(unique(submd[[samplecolumn]])) < 2L) {
-    stop(
-      "Bootstrap subsample must retain at least two samples with >= 2 cells each.",
-      call. = FALSE
-    )
-  }
-  if (use_barcode) {
-    return(as.character(submd$Barcode))
-  }
-  rownames(submd)
 }
 
 #' Append worker stdout/stderr to stability sweep log file during foreach jobs.
@@ -369,11 +295,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
 # ---- Cluster stability: RISC/Seurat backends ----
 
 #' Build RISC object list from mdlist (optionally cell subset)
-#' @param cell_rownames Optional flat id set. Prefer \code{cells_by_sample} when
-#'   barcodes can collide across samples.
-#' @param cells_by_sample Named list of original barcodes to keep, one vector
-#'   per sample \code{Code}. A shared id sampled in one sample is not kept in
-#'   the others. When set, \code{cell_rownames} is ignored.
+#' @param cells_by_sample Named list of the cells to keep, one vector per sample
+#'   \code{Code}. Samples that are not in it are left out. \code{NULL} keeps all.
 #' @param risc_ncore Passed to \code{scMultiIntegrate}. Per-sample socket prep uses \code{min(risc_ncore, n samples)}.
 #' @keywords internal
 .risc_stability_build_risclist <- function(
@@ -383,7 +306,6 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     tmpobjdir = NULL,
     datadir = NULL,
     matlist_path = NULL,
-    cell_rownames = NULL,
     cells_by_sample = NULL,
     input_seurat_obj = FALSE,
     risc_ncore = 1L
@@ -415,9 +337,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       if (!code %in% names(cells_by_sample)) {
         return(NULL)
       }
-      md <- .stability_filter_sample_metadata(md, cells_by_sample[[code]])
-    } else if (!is.null(cell_rownames)) {
-      md <- .stability_filter_sample_metadata(md, cell_rownames)
+      md <- md[rownames(md) %in% cells_by_sample[[code]], , drop = FALSE]
     }
     mat0 <- matlist[[code]]
     matlist[[code]] <<- NULL   # the counts of a sample are not needed after its RISC object is made
@@ -430,14 +350,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     if (length(cell_order) < 2L) {
       return(NULL)
     }
-    md <- md[cell_order, , drop = FALSE]
-    mat0 <- mat0[, cell_order, drop = FALSE]
-    coldata0 <- md
-    barcodes <- stringr::str_split_fixed(rownames(coldata0), "-", 2)[, 1]
-    barcodes <- paste0(coldata0$orig.ident, ".", barcodes)
-    coldata0 <- cbind(barcodes, coldata0)
-    rowdata0 <- data.frame(Symbol = rownames(mat0), row.names = rownames(mat0))
-    obj0 <- RISC::readsc(mat0, coldata0, rowdata0, is.filter = FALSE)
+    obj0 <- .risc_sample(mat0[, cell_order, drop = FALSE], md[cell_order, , drop = FALSE])
     if (in_parallel) obj0 else process0(obj0)
   })
   keep <- !vapply(risclist, is.null, logical(1))
@@ -459,10 +372,6 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
   names(risclist) <- sample_metadata$Code
   risclist
 }
-
-# Cell ids to match a bootstrap to the full data: the sample and the original barcode, because a barcode can
-# be in several samples. The names of integrated RISC cells depend on the reference sample.
-.risc_stability_cell_ids <- function(md) paste(md$Code, .original_cell_ids(md), sep = "_")
 
 #' Look up a frozen RISC reference in a (possibly subset) risclist.
 #'
@@ -500,7 +409,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
   data0 <- RISC::scMultiIntegrate(
     objects = data0,
     eigens = as.integer(pcs_int)[1],
-    add.Id = NULL,
+    add.Id = names(data0),
     var.gene = var0,
     align = "OLS",
     npc = 50,
@@ -533,13 +442,15 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       },
       cluster_at_integrated = function(obj, pcs, res) {
         scDAPP:::.seurat_stability_cluster_at(obj, sweep_config, pcs, res)
-      }
+      },
+      embedding = function(obj, pcs) scDAPP:::.first_pcs(obj, sweep_config$cluster_reduction, pcs)
     )
     scDAPP:::.stability_sweep_save_params(
       backend,
       params_for_pc,
       globrefdir,
-      verbose = verbose
+      verbose = verbose,
+      embeddingdir = file.path(dirname(globrefdir), "GlobalReferenceEmbedding")
     )
   }, silent = !verbose)
   invisible(NULL)
@@ -579,7 +490,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         c(list(saving_algorithm = saving_algorithm), fns),
         params_for_pc,
         globrefdir,
-        verbose = verbose
+        verbose = verbose,
+        embeddingdir = file.path(dirname(globrefdir), "GlobalReferenceEmbedding")
       )
       return(invisible(NULL))
     }
@@ -601,30 +513,24 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
           res,
           RISC_louvain_neighbors = risc_louvain_neighbors
         )
-      }
+      },
+      embedding = function(risc_state, pcs) risc_state$risc@DimReduction$cell.pls[, seq_len(pcs), drop = FALSE]
     )
     scDAPP:::.stability_sweep_save_params(
       backend,
       params_for_pc,
       globrefdir,
-      verbose = verbose
+      verbose = verbose,
+      embeddingdir = file.path(dirname(globrefdir), "GlobalReferenceEmbedding")
     )
   }, silent = !verbose)
   invisible(NULL)
 }
 
-#' Cell ids for a Seurat stability bootstrap.
-#'
-#' \code{merge()} renames colliding barcodes (\code{AAAC..._1}, \code{AAAC..._2})
-#' and leaves the \code{Barcode} column as the pre-merge name. Subsetting with
-#' that column matches no cells. Use metadata rownames, which are the names
-#' stored on the merged object. RISC keeps \code{.stability_subsample_cells()}
-#' on \code{Barcode} because each sample matrix still uses the original ids.
+#' The cells of a bootstrap replicate, for all samples of a Seurat object together.
 #' @keywords internal
 .stability_seurat_bootstrap_cells <- function(sobj, samplecolumn, propcells.perrep) {
-  meta <- sobj@meta.data
-  meta$Barcode <- NULL
-  .stability_subsample_cells(meta, samplecolumn, propcells.perrep)
+  unlist(.stability_cells_by_sample(sobj@meta.data, samplecolumn, propcells.perrep), use.names = FALSE)
 }
 
 #' Bootstrap replicate worker (Seurat): integrate per PC, cluster all res at that PC
@@ -701,7 +607,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
   bs_id <- paste0("Bootstrap-", repi)
   try({
     globmd <- read_scdapp_object(path_globmd_temp, nthreads = 1L)
-    cells_by_sample <- scDAPP:::.stability_subsample_barcodes_by_sample(
+    cells_by_sample <- scDAPP:::.stability_cells_by_sample(
       globmd,
       samplecolumn,
       propcells.perrep
@@ -790,7 +696,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     neighbor = RISC_louvain_neighbors
   )
   data.frame(
-    barcode = .risc_stability_cell_ids(data0@coldata),
+    barcode = rownames(data0@coldata),
     cluster = as.character(data0@coldata$Cluster),
     stringsAsFactors = FALSE
   )
@@ -888,10 +794,9 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         state$mdlist,
         state$sample_metadata,
         matlist = state$matlist,
-        cell_rownames = NULL,
         risc_ncore = state$risc_ncore
       )
-      state$globmd <<- do.call(rbind, state$mdlist)
+      state$globmd <<- do.call(rbind, unname(state$mdlist))   # with names, rbind() would change the cell names
       state$fast_fns <<- NULL
       invisible(state$risclist)
     },
@@ -933,6 +838,10 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         res,
         RISC_louvain_neighbors = state$RISC_louvain_neighbors
       )
+    },
+    embedding = function(risc_state, pcs) {
+      if (risc_fast) return(state$fast_fns$embedding(risc_state, pcs))
+      risc_state$risc@DimReduction$cell.pls[, seq_len(pcs), drop = FALSE]
     },
     integrate_cluster_at = function(pcs, res) {
       if (is.null(state$risclist)) {
@@ -1020,6 +929,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     cluster_at_integrated = function(obj, pcs, res) {
       .seurat_stability_cluster_at(obj, state$sweep_config, pcs, res)
     },
+    embedding = function(obj, pcs) .first_pcs(obj, state$sweep_config$cluster_reduction, pcs),
     integrate_cluster_at = function(pcs, res) {
       .seurat_stability_integrate_cluster_at(state$sobj, state$sweep_config, pcs, res)
     }
@@ -1038,7 +948,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     message("Removing the clusterings of an unfinished stability sweep, which used other cells or settings: ", rawoutsdir)
     unlink(rawoutsdir, recursive = TRUE)
   }
-  for (d in file.path(rawoutsdir, c("GlobalReferenceClustering", "PerBootstrapClustering"))) {
+  for (d in file.path(rawoutsdir, c("GlobalReferenceClustering", "GlobalReferenceEmbedding", "PerBootstrapClustering"))) {
     dir.create(d, recursive = TRUE, showWarnings = FALSE)
   }
   writeLines(key, keyfile)
@@ -1201,7 +1111,9 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
 #'   successful run (CSVs and plots retained). Failed runs keep \code{RawOuts} for resume.
 #' @param verbose Logical.
 #' @param downsize_seurat For Seurat backends, strip to counts assay before sweep.
-#' @return List with stability tables (see \code{perparam_meanscores}) and optional
+#' @param stability_cutoffs,stability_main_cutoff See \code{auto_integration_cluster_params()}.
+#' @return List with stability tables (see \code{perparam_meanscores}), \code{picks}
+#'   (the combination used for each cutoff), and optional
 #'   \code{plots} from \code{integration_stability_plots_module()}.
 #' @export
 cluster_stability_sweep <- function(
@@ -1216,8 +1128,11 @@ cluster_stability_sweep <- function(
     remove_rawouts = TRUE,
     verbose = TRUE,
     downsize_seurat = TRUE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    stability_cutoffs = c(0.6, 0.75, 0.9),
+    stability_main_cutoff = 0.75
 ) {
+  .check_stability_cutoffs(stability_cutoffs, stability_main_cutoff)
   saving_algorithm <- normalize_saving_algorithm(saving_algorithm)
   backend$saving_algorithm <- saving_algorithm
   .check_stability_dependencies()
@@ -1300,7 +1215,8 @@ cluster_stability_sweep <- function(
         backend,
         globparamfield_run,
         globrefdir,
-        verbose = verbose
+        verbose = verbose,
+        embeddingdir = file.path(rawoutsdir, "GlobalReferenceEmbedding")
       )
     } else if (is_risc) {
       path_risclist_temp <- scdapp_object_path(file.path(rawoutsdir, "TEMP_RISCLIST"), saving_algorithm)
@@ -1627,6 +1543,11 @@ cluster_stability_sweep <- function(
       row.names = FALSE
     )
   }
+  fulloutlist$picks <- .stability_picks(
+    fulloutlist$perparam_meanscores, fulloutlist$perclust_jaccard_mean_acrossbootstraps, stability_cutoffs, stability_main_cutoff
+  )
+  .write_stability_picks(fulloutlist$picks, outdir)
+  .save_stability_reference(rawoutsdir, outdir, all_params, saving_algorithm)
 
   if (isTRUE(save_plots)) {
     plot_dir <- file.path(outdir, "plots")
@@ -1664,6 +1585,14 @@ cluster_stability_sweep <- function(
 
 #' Select integration PCs and resolution via cluster stability
 #'
+#' Each combination of PCs and resolution gets a score: the mean of its ARI and
+#' of its per-cluster Jaccard overlap over the bootstraps. The highest score
+#' nearly always belongs to a few large clusters. So for each of
+#' \code{stability_cutoffs}, the combination with the most clusters is taken among
+#' those that reach the cutoff. Only clusters with a mean Jaccard overlap of at
+#' least 0.6 are counted, and with equal numbers the higher score wins. If no
+#' combination reaches a cutoff, the best one is used for it.
+#'
 #' @param integration_method One of \code{integration_method_choices()}.
 #' @param sample_metadata data.frame with Sample, Condition, Code.
 #' @param pcs_int \code{"auto"} or fixed integer (used when not auto).
@@ -1685,7 +1614,12 @@ cluster_stability_sweep <- function(
 #' @param datadir Raw h5 path (RISC when \code{input_seurat_obj = FALSE}).
 #' @param input_seurat_obj If \code{TRUE}, use \code{matlist_path}/\code{tmpobjdir} not \code{datadir}.
 #' @param verbose Logical.
-#' @return List with \code{pcs_int}, \code{res_int}, \code{stability}, \code{sweep_dir},
+#' @param stability_cutoffs Scores between 0 and 1, default \code{c(0.6, 0.75, 0.9)}.
+#'   \code{NULL} takes the combination with the highest score.
+#' @param stability_main_cutoff The one of \code{stability_cutoffs} whose
+#'   combination is returned as \code{pcs_int} and \code{res_int}. Default 0.75.
+#' @return List with \code{pcs_int}, \code{res_int}, \code{picks} (one row per
+#'   cutoff), \code{stability}, \code{sweep_dir},
 #'   and for RISC \code{selected_risc_reference} plus \code{risc_reference_selection}.
 #' @export
 auto_integration_cluster_params <- function(
@@ -1708,7 +1642,9 @@ auto_integration_cluster_params <- function(
     RISC_louvain_neighbors = 10L,
     input_seurat_obj = FALSE,
     verbose = TRUE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    stability_cutoffs = c(0.6, 0.75, 0.9),
+    stability_main_cutoff = 0.75
 ) {
   if (!.integration_param_needs_auto(pcs_int, res_int)) {
     stop(
@@ -1757,21 +1693,19 @@ auto_integration_cluster_params <- function(
     stability_workernum = sweep_workers,
     outdir = outdir,
     verbose = verbose,
-    saving_algorithm = saving_algorithm
+    saving_algorithm = saving_algorithm,
+    stability_cutoffs = stability_cutoffs,
+    stability_main_cutoff = stability_main_cutoff
   )
-
-  best <- .pick_best_stability_params(stability$perparam_meanscores)
-  resolved_pcs <- if (.is_auto_integration_param(pcs_int)) best$pcs_int else as.integer(pcs_int)[1]
-  resolved_res <- if (.is_auto_integration_param(res_int)) best$res_int else as.numeric(res_int)[1]
+  main <- .main_pick(stability$picks)
 
   list(
-    pcs_int = resolved_pcs,
-    res_int = resolved_res,
+    pcs_int = main$pcs_int,
+    res_int = main$res_int,
+    picks = stability$picks,
     stability = stability,
     sweep_dir = outdir,
-    selected_params_i = stability$perparam_meanscores$params_i[
-      stability$perparam_meanscores$MAX == "*"
-    ][1],
+    selected_params_i = main$params_i,
     selected_risc_reference = if (!is.null(stability$risc_reference_selection)) {
       stability$risc_reference_selection$selected_code
     } else {
@@ -1974,13 +1908,23 @@ resolve_integration_cluster_params <- function(
   )
 }
 
-#' Bar chart of combined stability scores ranked by params_i.
-#' @keywords internal
-.plot_stability_combinedscore_bar <- function(perparam, selected_params_i) {
+# Colors of the combinations that are used, in every plot of the sweep.
+.pick_colors <- c("not used" = "grey70", "other cutoff" = "#F4A582", "main cutoff" = "#B2182B")
+
+# The table of the combinations with the marks of the ones that are used. marks: from .pick_marks().
+.mark_params <- function(perparam, marks) {
   perparam <- .prepare_stability_perparam(perparam)
-  sel <- .stability_selected_params_i(perparam, selected_params_i)
-  plot_df <- perparam
-  plot_df$is_selected <- as.character(plot_df$params_i) == sel
+  at <- match(as.character(perparam$params_i), marks$params_i)
+  perparam$mark <- marks$mark[at]
+  perparam$use <- factor(ifelse(is.na(at), "not used", marks$use[at]), levels = names(.pick_colors))
+  perparam
+}
+
+#' Bar chart of combined stability scores ranked by params_i.
+#' @param cutoffs Drawn as dashed lines.
+#' @keywords internal
+.plot_stability_combinedscore_bar <- function(perparam, marks, cutoffs = NULL) {
+  plot_df <- .mark_params(perparam, marks)
   y_size <- .stability_param_axis_text_size(nrow(plot_df))
 
   ggplot2::ggplot(
@@ -1988,15 +1932,17 @@ resolve_integration_cluster_params <- function(
     ggplot2::aes(
       x = .data$combinedscore,
       y = .data$params_lab,
-      fill = .data$is_selected
+      fill = .data$use
     )
   ) +
     ggplot2::geom_col(width = 0.75) +
-    ggplot2::scale_fill_manual(
-      values = c("FALSE" = "grey70", "TRUE" = "#2166AC"),
-      labels = c("FALSE" = "grid point", "TRUE" = "selected"),
-      name = NULL
+    ggplot2::geom_vline(xintercept = cutoffs, linetype = "dashed", color = "grey30", linewidth = 0.4) +
+    ggplot2::geom_text(
+      data = plot_df[!is.na(plot_df$mark), , drop = FALSE],
+      ggplot2::aes(label = .data$mark), hjust = -0.1, size = 3, fontface = "bold"
     ) +
+    ggplot2::scale_x_continuous(expand = ggplot2::expansion(mult = c(0, 0.15)), breaks = seq(0, 1, 0.25)) +
+    ggplot2::scale_fill_manual(values = .pick_colors, name = NULL) +
     ggplot2::labs(
       title = "Cluster stability by parameter combination",
       subtitle = "Combined score = 0.5 * mean ARI + 0.5 * mean per-cluster Jaccard",
@@ -2013,13 +1959,12 @@ resolve_integration_cluster_params <- function(
 
 #' Heatmap of combined stability score over PC x resolution grid.
 #' @keywords internal
-.plot_stability_combinedscore_heatmap <- function(perparam, selected_params_i) {
-  perparam <- .prepare_stability_perparam(perparam)
-  sel <- .stability_selected_params_i(perparam, selected_params_i)
-  plot_df <- perparam
-  plot_df$is_selected <- as.character(plot_df$params_i) == sel
+.plot_stability_combinedscore_heatmap <- function(perparam, marks) {
+  plot_df <- .mark_params(perparam, marks)
   plot_df$pcs_lab <- factor(plot_df$pcs_int, levels = sort(unique(plot_df$pcs_int)))
   plot_df$res_lab <- factor(plot_df$res_int, levels = sort(unique(plot_df$res_int)))
+  # Every tile has its number of clusters, and the ones that are used also their cutoff
+  plot_df$text <- ifelse(is.na(plot_df$mark), plot_df$nClust_Ref, paste0(plot_df$nClust_Ref, "\n", plot_df$mark))
 
   ggplot2::ggplot(
     plot_df,
@@ -2030,16 +1975,15 @@ resolve_integration_cluster_params <- function(
     )
   ) +
     ggplot2::geom_tile(color = "white", linewidth = 0.3) +
-    ggplot2::geom_point(
-      data = plot_df[plot_df$is_selected, , drop = FALSE],
-      ggplot2::aes(shape = "selected"),
-      color = "black",
-      size = 3
+    ggplot2::geom_tile(data = plot_df[!is.na(plot_df$mark), , drop = FALSE], color = "black", linewidth = 1.1) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = .data$text, fontface = ifelse(is.na(.data$mark), "plain", "bold")),
+      color = ifelse(plot_df$combinedscore > 0.6, "black", "white"), size = 3, lineheight = 0.9
     ) +
-    ggplot2::scale_shape_manual(values = c("selected" = 4), name = NULL) +
     ggplot2::scale_fill_viridis_c(option = "C", name = "Combined\nscore", limits = c(0, 1)) +
     ggplot2::labs(
       title = "Stability score across PC and resolution grid",
+      subtitle = "Numbers are clusters. Framed: the combination used for each cutoff",
       x = "Louvain resolution",
       y = "Integration PCs (1:N)"
     ) +
@@ -2050,56 +1994,40 @@ resolve_integration_cluster_params <- function(
     )
 }
 
-#' Scatter of mean ARI vs mean Jaccard with top grid points labeled.
+#' Scatter of mean ARI vs mean Jaccard with the used grid points labeled.
+#' @param label_top_k Number of other combinations with the highest scores to label.
 #' @keywords internal
 .plot_stability_ari_jaccard_scatter <- function(
     perparam,
-    selected_params_i,
+    marks,
     label_top_k = 10L
 ) {
-  perparam <- .prepare_stability_perparam(perparam)
-  sel <- .stability_selected_params_i(perparam, selected_params_i)
-  plot_df <- perparam
-  plot_df$is_selected <- as.character(plot_df$params_i) == sel
-  plot_df$label_me <- FALSE
+  plot_df <- .mark_params(perparam, marks)
   top_k <- min(as.integer(label_top_k)[1], nrow(plot_df))
-  if (top_k > 0L) {
-    ord <- order(-plot_df$combinedscore)
-    plot_df$label_me[ord[seq_len(top_k)]] <- TRUE
-  }
-
-  other_df <- plot_df[!plot_df$is_selected, , drop = FALSE]
-  sel_df <- plot_df[plot_df$is_selected, , drop = FALSE]
+  top <- order(-plot_df$combinedscore)[seq_len(top_k)]
+  used <- !is.na(plot_df$mark)
+  plot_df$text <- NA_character_
+  plot_df$text[top] <- as.character(plot_df$params_lab[top])
+  plot_df$text[used] <- paste0(plot_df$mark[used], ": ", plot_df$params_lab[used])
 
   p <- ggplot2::ggplot(
     plot_df,
     ggplot2::aes(
       x = .data$ARI_mean,
       y = .data$Jaccard_mean_of_clustermeans,
-      size = .data$combinedscore
+      size = .data$combinedscore,
+      color = .data$use
     )
   ) +
-    ggplot2::geom_point(
-      data = other_df,
-      color = "grey50",
-      alpha = 0.75
-    ) +
-    ggplot2::geom_point(
-      data = sel_df,
-      color = "#B2182B",
-      alpha = 1,
-      stroke = 0.6
-    ) +
+    ggplot2::geom_point(data = plot_df[!used, , drop = FALSE], alpha = 0.75) +
+    ggplot2::geom_point(data = plot_df[used, , drop = FALSE], stroke = 0.6) +
     ggplot2::scale_size_continuous(range = c(2, 6), name = "Combined\nscore") +
+    ggplot2::scale_color_manual(values = .pick_colors, name = NULL) +
     ggplot2::labs(
       title = "Mean ARI vs mean per-cluster Jaccard",
-      subtitle = sprintf(
-        "Top %d combinations labeled; selected point drawn on top in red",
-        top_k
-      ),
+      subtitle = sprintf("Labeled: the combinations that are used, and the %d highest scores", top_k),
       x = "Mean ARI (bootstrap vs reference)",
-      y = "Mean per-cluster Jaccard",
-      caption = "Red = selected parameter combination; grey = other grid points"
+      y = "Mean per-cluster Jaccard"
     ) +
     ggplot2::coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
     .stability_plot_theme() +
@@ -2107,19 +2035,16 @@ resolve_integration_cluster_params <- function(
       legend.position = "right",
       axis.text.x = ggplot2::element_text(angle = 0, hjust = 0.5)
     )
-
-  if (any(plot_df$label_me)) {
-    p <- p + ggrepel::geom_text_repel(
-      data = plot_df[plot_df$label_me, , drop = FALSE],
-      ggplot2::aes(label = .data$params_i),
-      size = 3,
-      max.overlaps = 20,
-      box.padding = 0.35,
-      show.legend = FALSE,
-      color = "grey20"
-    )
-  }
-  p
+  p + ggrepel::geom_text_repel(
+    data = plot_df[!is.na(plot_df$text), , drop = FALSE],
+    ggplot2::aes(label = .data$text),
+    size = 3,
+    max.overlaps = 20,
+    box.padding = 0.35,
+    show.legend = FALSE,
+    color = ifelse(used[!is.na(plot_df$text)], "black", "grey40"),
+    fontface = ifelse(used[!is.na(plot_df$text)], "bold", "plain")
+  )
 }
 
 #' Boxplot of bootstrap ARI distributions per params_i vs reference clustering.
@@ -2157,11 +2082,8 @@ resolve_integration_cluster_params <- function(
 
 #' Bar chart of reference cluster counts per params_i (full-data integration).
 #' @keywords internal
-.plot_stability_nclust_ref <- function(perparam, selected_params_i) {
-  perparam <- .prepare_stability_perparam(perparam)
-  sel <- .stability_selected_params_i(perparam, selected_params_i)
-  plot_df <- perparam
-  plot_df$is_selected <- as.character(plot_df$params_i) == sel
+.plot_stability_nclust_ref <- function(perparam, marks) {
+  plot_df <- .mark_params(perparam, marks)
   y_size <- .stability_param_axis_text_size(nrow(plot_df))
 
   ggplot2::ggplot(
@@ -2169,14 +2091,16 @@ resolve_integration_cluster_params <- function(
     ggplot2::aes(
       x = .data$nClust_Ref,
       y = .data$params_lab,
-      fill = .data$is_selected
+      fill = .data$use
     )
   ) +
     ggplot2::geom_col(width = 0.7) +
-    ggplot2::scale_fill_manual(
-      values = c("FALSE" = "grey70", "TRUE" = "#2166AC"),
-      guide = "none"
+    ggplot2::geom_text(
+      data = plot_df[!is.na(plot_df$mark), , drop = FALSE],
+      ggplot2::aes(label = .data$mark), hjust = -0.1, size = 3, fontface = "bold"
     ) +
+    ggplot2::scale_x_continuous(expand = ggplot2::expansion(mult = c(0, 0.15))) +
+    ggplot2::scale_fill_manual(values = .pick_colors, name = NULL) +
     ggplot2::labs(
       title = "Reference cluster count by parameter combination",
       x = "Number of clusters (full data)",
@@ -2184,6 +2108,7 @@ resolve_integration_cluster_params <- function(
     ) +
     .stability_plot_theme() +
     ggplot2::theme(
+      legend.position = "bottom",
       axis.text.x = ggplot2::element_text(angle = 0, hjust = 0.5),
       axis.text.y = ggplot2::element_text(size = y_size)
     )
@@ -2230,7 +2155,7 @@ resolve_integration_cluster_params <- function(
       limits = c(0, 1)
     ) +
     ggplot2::labs(
-      title = "Per-cluster Jaccard (selected parameter combination)",
+      title = "Reproducibility of each cluster",
       subtitle = selected_params_i,
       x = "Reference cluster",
       y = NULL,
@@ -2251,9 +2176,10 @@ resolve_integration_cluster_params <- function(
 #'
 #' Builds diagnostic plots from \code{cluster_stability_sweep()} tables:
 #' ranked combined-score bar chart (params on Y), PC x resolution heatmap,
-#' ARI vs Jaccard scatter (selected point drawn last), bootstrap ARI boxplots
+#' ARI vs Jaccard scatter, bootstrap ARI boxplots
 #' and reference cluster-count bars (params on Y), and a per-cluster Jaccard
-#' heatmap for the selected parameter combination only (tile values annotated).
+#' heatmap for the main parameter combination (tile values annotated). The
+#' combinations that are used are marked with their cutoff.
 #'
 #' @param stability Optional list returned by \code{cluster_stability_sweep()}
 #'   (or a subset with the three main tables).
@@ -2268,6 +2194,9 @@ resolve_integration_cluster_params <- function(
 #' @param save Logical; write PDFs to \code{outdir}. When \code{TRUE}, PDF width and
 #'   height are computed from the sweep grid (see \code{?cluster_stability_sweep} docs).
 #' @param width,height Ignored when \code{save = TRUE} (reserved for compatibility).
+#' @param picks Table of the combinations used for each cutoff, as
+#'   \code{auto_integration_cluster_params()} returns it. When \code{NULL}, only
+#'   \code{selected_params_i} is marked.
 #' @return List with \code{plots} (named ggplot objects), \code{plot_dims}
 #'   (named width/height inches for HTML or PDF), \code{plot_paths}
 #'   (when saved), and \code{selected_params_i}.
@@ -2280,7 +2209,8 @@ integration_stability_plots_module <- function(
     label_top_k = 10L,
     save = !is.null(outdir),
     width = 10,
-    height = 7
+    height = 7,
+    picks = NULL
 ) {
   tabs <- .load_stability_tables(stability, stability_dir)
   perparam <- tabs$perparam_meanscores
@@ -2288,21 +2218,29 @@ integration_stability_plots_module <- function(
     stop("perparam_meanscores has no rows.", call. = FALSE)
   }
   perparam <- .prepare_stability_perparam(perparam)
-  sel <- .stability_selected_params_i(perparam, selected_params_i)
+  if (is.null(picks)) picks <- stability$picks
+  if (!is.null(picks)) {
+    sel <- .main_pick(picks)$params_i
+    marks <- .pick_marks(picks)
+  } else {
+    sel <- .stability_selected_params_i(perparam, selected_params_i)
+    marks <- data.frame(params_i = sel, mark = "selected", use = "main cutoff")
+  }
+  cutoffs <- picks$cutoff[!is.na(picks$cutoff)]
 
   plots <- list(
-    combinedscore_bar = .plot_stability_combinedscore_bar(perparam, sel),
-    combinedscore_heatmap = .plot_stability_combinedscore_heatmap(perparam, sel),
+    combinedscore_bar = .plot_stability_combinedscore_bar(perparam, marks, cutoffs),
+    combinedscore_heatmap = .plot_stability_combinedscore_heatmap(perparam, marks),
     ari_jaccard_scatter = .plot_stability_ari_jaccard_scatter(
       perparam,
-      sel,
+      marks,
       label_top_k = label_top_k
     ),
     bootstrap_ari = .plot_stability_bootstrap_ari(
       tabs$perbootstrap_perparam_scores,
       perparam
     ),
-    nclust_ref = .plot_stability_nclust_ref(perparam, sel),
+    nclust_ref = .plot_stability_nclust_ref(perparam, marks),
     perclust_jaccard = .plot_stability_perclust_jaccard(
       tabs$perclust_jaccard_mean_acrossbootstraps,
       sel

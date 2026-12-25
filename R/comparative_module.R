@@ -21,7 +21,8 @@
     milo_d = NULL,
     workernum = 1L,
     verbose = TRUE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    write_separate_tables = TRUE
 ) {
   if (verbose) message("Composition")
   comp_test <- if (isTRUE(Pseudobulk_mode)) "propeller" else "chisq"
@@ -31,7 +32,8 @@
     sample_metadata = sample_metadata,
     outdir_int = outdir,
     grouping_variable = grouping_variable,
-    compositional_test = comp_test
+    compositional_test = comp_test,
+    write_separate_tables = write_separate_tables
   )
 
   if (verbose) message("Differential expression")
@@ -57,7 +59,8 @@
     crossconditionDE_lfc_thres = cutoffs$lfc,
     crossconditionDE_min.pct = cutoffs$min_pct,
     workernum = workernum,
-    crossconditionDE_min.cells = cutoffs$min_cells
+    crossconditionDE_min.cells = cutoffs$min_cells,
+    write_separate_tables = write_separate_tables
   )
 
   pathways <- NULL
@@ -84,7 +87,8 @@
         workernum = workernum,
         outdir_int = outdir,
         saving_algorithm = saving_algorithm,
-        nthreads = workernum
+        nthreads = workernum,
+        write_separate_tables = write_separate_tables
       )
     }
   }
@@ -113,7 +117,9 @@
         crossconditionDE_min.pct = cutoffs$min_pct,
         pathway_padj_thres = cutoffs$pathway_padj,
         workernum = workernum,
-        outdir_int = outdir
+        outdir_int = outdir,
+        saving_algorithm = saving_algorithm,
+        write_separate_tables = write_separate_tables
       )
     }
   }
@@ -178,7 +184,9 @@
 #' Assay, slot, and Milo reductions follow the parent integration method, read
 #' from \code{sobjint@misc$scDAPP$integration_method} unless
 #' \code{integration_method} is passed. Milo uses the PCs that the clusters of the
-#' object were made with, see \code{pcs_int}.
+#' object were made with, see \code{pcs_int}. When \code{grouping_variable} has the
+#' clusters of one of the \code{stability_cutoffs} of the pipeline, Milo and the
+#' report use the embedding and UMAP of those clusters.
 #'
 #' @param sobjint Integrated Seurat object.
 #' @param sample_metadata Sample table. \code{Code} and \code{Condition} are
@@ -224,6 +232,11 @@
 #'   report cannot be made, a warning is given and the results are still returned.
 #' @param verbose Print progress.
 #' @param saving_algorithm \code{"qs2"} or \code{"rds"}.
+#' @param write_separate_tables Also write the results in separate files, one per
+#'   comparison and group of cells, with the file names and columns of scDAPP
+#'   v1.3.1. The joined tables, which are always written, have all of it. The
+#'   separate files are kept for scripts made for v1.3.1. Most users can set this
+#'   to \code{FALSE}.
 #' @return List with the object used, \code{grouping_variable}, comparative
 #'   module results, the HTML path, and \code{outdir}.
 #' @export
@@ -251,7 +264,8 @@ comparative_module <- function(
     crossconditionDE_min.pct = NULL,
     crossconditionDE_min.cells = 10L,
     pathway_padj_thres = 0.1,
-    pcs_int = NULL
+    pcs_int = NULL,
+    write_separate_tables = TRUE
 ) {
   .start_warning_log()
   if (missing(sobjint)) stop("Provide an integrated Seurat object.", call. = FALSE)
@@ -303,6 +317,13 @@ comparative_module <- function(
   comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
   run_milo <- .decide_milo(run_milo, comps, sample_metadata, Pseudobulk_mode)
   cfg <- resolve_integration_config(method)
+  # The clusters of another stability cutoff have their own embedding and UMAP
+  pick <- .pick_of_column(obj, grouping_variable)
+  if (!is.null(pick)) {
+    cfg$cluster_reduction <- pick$cluster_reduction
+    cfg$umap_reduction <- pick$umap_reduction
+    if (is.null(pcs_int)) pcs_int <- pick$pcs_int
+  }
   cutoffs <- .module_cutoffs(
     Pseudobulk_mode, crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct,
     crossconditionDE_min.cells, pathway_padj_thres
@@ -340,7 +361,8 @@ comparative_module <- function(
     milo_d = pcs_int,
     workernum = workernum,
     verbose = verbose,
-    saving_algorithm = saving_algorithm
+    saving_algorithm = saving_algorithm,
+    write_separate_tables = write_separate_tables
   )
 
   html_path <- NULL

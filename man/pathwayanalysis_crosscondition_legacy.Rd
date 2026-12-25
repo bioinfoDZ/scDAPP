@@ -16,7 +16,8 @@ pathwayanalysis_crosscondition_legacy(
   cp.font.size,
   saving_algorithm = "qs2",
   nthreads = 1L,
-  pathway_seed = 2022L
+  pathway_seed = 2022L,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -42,6 +43,8 @@ pathwayanalysis_crosscondition_legacy(
 parallel worker immediately before every \code{fgsea::fgsea()} call, so p-values
 and NES are reproducible between runs and do not depend on \code{workernum} or
 on the order in which workers pick up clusters.}
+
+\item{write_separate_tables}{T/F, default \code{TRUE}: also write one table per comparison, category and cluster (\code{pathwaytable.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.}
 }
 \value{
 The same list as \code{pathwayanalysis_crosscondition_module()}.

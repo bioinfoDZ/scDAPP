@@ -58,7 +58,7 @@
 # Seurat object, so these names would be overwritten.
 .pipeline_metadata_columns <- function(x) {
   own <- c(
-    "orig.ident", "Barcode", "scBarcode", "barcodes", "UMI", "nGene", "mito", "percent.mito",
+    "orig.ident", "Barcode", "RawBarcode", "scBarcode", "barcodes", "UMI", "nGene", "mito", "percent.mito",
     "percent.hemoglobin", "sizefactor", "Set", "seurat_clusters", "top_celltype_call_seurat",
     "top_celltype_call_seurat_score", "top_celltype_thresholded", "celltype_cluster_prediction",
     "INT_celltype_cluster_prediction"

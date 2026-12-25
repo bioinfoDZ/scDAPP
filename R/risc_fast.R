@@ -274,15 +274,14 @@
     )
   }
   data0 <- .risc_put_reference_first(risclist, ref)
-  prepared <- .risc_fast_prepare(data0, var.gene = var0, svd_nv = as.integer(svd_nv)[1])
-  cell_ids <- .risc_stability_cell_ids(do.call(rbind, prepared$layout$coldata))
+  prepared <- .risc_fast_prepare(data0, var.gene = var0, svd_nv = as.integer(svd_nv)[1], add.Id = names(data0))
   rm(risclist, data0, var0)
   list(
     svd_nv = prepared$svd_nv,
     integrate_at_pcs = function(pcs) {
       list(
         graph = .risc_fast_knn_graph(.risc_fast_pls(prepared, pcs), neighbor = RISC_louvain_neighbors),
-        barcodes = cell_ids
+        barcodes = prepared$layout$cells
       )
     },
     cluster_at_integrated = function(state, pcs, res) {
@@ -291,6 +290,7 @@
         cluster = .risc_fast_louvain(state$graph, res),
         stringsAsFactors = FALSE
       )
-    }
+    },
+    embedding = function(state, pcs) .risc_fast_pls(prepared, pcs)
   )
 }

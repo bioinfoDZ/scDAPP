@@ -53,6 +53,20 @@ test_that("functions of a number work", {
   sees(view("Drug - Vehicle", ~ Treatment + poly(Age, 2)), codes = md$Code, names = c("Drug", "Vehicle"))
 })
 
+test_that("a number that the contrast sets is held at that value, not at 0", {
+  held <- function(k, f) view(k, f)$within
+  two <- c("Drug", "Vehicle")
+  sees(view("Drug - Vehicle + 7*Drug:Age", ~ Treatment * Age), codes = md$Code, names = two, within = c(Age = "7"))
+  sees(view("Drug - Vehicle + KO - WT + Drug:KO + 2.5*Drug:Age", ~ Treatment * Genotype + Treatment * Age), codes = codes(Condition %in% c("Drug_KO", "Vehicle_WT")), names = c("Drug_KO", "Vehicle_WT"), within = c(Age = "2.5"))
+  sees(view("(Drug - Vehicle)/2 + 2*Drug:Age", ~ Treatment * Age), codes = md$Code, names = c("Up", "Down"), within = c(Age = "4"))
+  sees(view("Drug - Vehicle + 7*Drug:Age + 7*Age", ~ Treatment * Age), codes = md$Code, names = c("Up", "Down"), within = character())   # Drug at 7, Vehicle at 0
+  sees(view("Drug:Age", ~ Treatment * Age), codes = md$Code, names = c("Up", "Down"), within = character())
+  b <- transform(md, BMI = c(21, 25, 24, 30, 22, 27, 26, 23))
+  expect_equal(view("Drug - Vehicle + 7*Drug:Age", ~ Treatment * Age + Treatment * BMI, b)$within, c(Age = "7", BMI = "0"))
+  curve <- view("`poly(Age, 2)2`", ~ Treatment + poly(Age, 2))
+  sees(curve, codes = md$Code, names = c("Up", "Down")); expect_equal(md$Age[match(curve$samples$Code, md$Code)], sort(md$Age))
+})
+
 test_that("bars above heatmaps", {
   bars <- scDAPP:::.annotation_columns
   expect_equal(bars("~ Condition + Batch", md), c("Condition", "Batch"))

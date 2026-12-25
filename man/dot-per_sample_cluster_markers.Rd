@@ -20,7 +20,7 @@
 
 \item{res_indi}{Louvain resolution.}
 
-\item{marker_csv}{Path for the \code{FindAllMarkers} CSV.}
+\item{marker_csv}{Path for the \code{FindAllMarkers} CSV, or \code{NULL} for none.}
 
 \item{verbose}{Passed to the Seurat calls.}
 }

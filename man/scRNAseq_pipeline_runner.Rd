@@ -34,6 +34,8 @@ scRNAseq_pipeline_runner(
   stability_sweep_maxPCs,
   stability_sweep_res,
   stability_propcells.perrep,
+  stability_cutoffs,
+  stability_main_cutoff,
   RISC_louvain_neighbors,
   integration_method,
   DE_test,
@@ -56,6 +58,7 @@ scRNAseq_pipeline_runner(
   msigdb_celltype_ora_top_markers,
   input_seurat_obj,
   saving_algorithm,
+  write_separate_tables,
   title,
   author,
   de.test.use,
@@ -125,6 +128,10 @@ on the full unfiltered matrix before autofilter (for cluster-level QC diagnostic
 
 \item{stability_propcells.perrep}{cell fraction per bootstrap replicate (default 0.8)}
 
+\item{stability_cutoffs}{numbers between 0 and 1, default \code{c(0.6, 0.75, 0.9)}; stability scores for auto tuning. For each, the combination of PCs and resolution with the most reproducible clusters is taken among those that reach it. The clusters of all cutoffs are in the integrated object and in the report. \code{NULL} takes the combination with the highest score, which usually has only a few large clusters. Cutoffs can be changed in a rerun without another sweep.}
+
+\item{stability_main_cutoff}{the one of \code{stability_cutoffs} whose clusters are used for markers, composition, Milo, DE, pathways and ORA; default 0.75. For the clusters of another cutoff, use \code{\link[=comparative_module]{comparative_module()}} afterwards.}
+
 \item{RISC_louvain_neighbors}{integer, default = 10; number of nearest neighbors to consider during clustering; see \code{RISC::scCluster()} or \code{scDAPP::scCluster_louvain_res()} where implementation of this is unchanged}
 
 \item{integration_method}{character; sample integration backend. One of \code{RISC} (default), \code{RISC_Fast} (RISC with a vectorized embedding and OLS correction and no eigen adjustment; much faster stability sweeps, results differ from \code{RISC} above 10 PCs), or Seurat v5 \code{IntegrateLayers} methods (\code{CCAIntegration}, \code{RPCAIntegration}, \code{CCAIntegration_SCT}, \code{RPCAIntegration_SCT}, \code{HarmonyIntegration}). See \code{integration_method_choices()}.}
@@ -168,6 +175,8 @@ on the full unfiltered matrix before autofilter (for cluster-level QC diagnostic
 \item{input_seurat_obj}{T/F. If true, will read in Seurat objects from \code{datadir} with names matching the sample column of \code{sample_metadata}. Files may be \code{.rds} or \code{.qs2} (\code{Sample1.rds} or \code{Sample1.qs2}). Useful for data with some preprocessing or hashed data input.}
 
 \item{saving_algorithm}{\code{"qs2"} (default) or \code{"RDS"}. Format used when the pipeline writes R objects. \code{qs2} is faster for large Seurat objects. Inputs are read from whichever extension is on the file.}
+
+\item{write_separate_tables}{T/F, default is TRUE. The results of all comparisons are always written to joined tables: DE, GSEA, ORA, composition, and the cluster markers of the samples. With TRUE, they are also written to separate files, one per comparison and cluster (or per sample), with the file names and columns of scDAPP v1.3.1. The separate files have nothing that is not in the joined tables. They are kept for scripts made for v1.3.1. Most users can set this to FALSE.}
 
 \item{title}{string, title of HTML report. Default is "10X analysis - clustering and integration".}
 

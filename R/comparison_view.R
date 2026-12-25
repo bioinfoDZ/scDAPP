@@ -9,12 +9,15 @@
 #   3. If the contrast is exactly one group minus another, the comparison has two sides, named after
 #      them, however it is written. Otherwise the directions are Up and Down.
 #   4. Numbers such as Age have no groups, so every sample the trend is estimated from is shown.
+#   5. A number that changes the comparison is held at one value: 0, or the one that the contrast gives.
+#      In ~ Treatment * Day, Drug - Ctrl is Drug against Ctrl at Day = 0, and Drug - Ctrl + 7*Drug:Day
+#      is the same at Day = 7.
 #
 # weights: from .contrast_weights(). frame: model frame of the fixed effects, one row per sample, in
 # the order of sample_metadata.
 # Returns two_sided, up, down (names of the directions), differs (the columns the two sides differ
-# in), within (what the shown samples share, such as Genotype = WT), and samples (Code and group of
-# the shown samples, in plotting order).
+# in), within (what the shown samples share, such as Genotype = WT, and the value of each number that is
+# held), and samples (Code and group of the shown samples, in plotting order).
 .comparison_view <- function(weights, frame, sample_metadata) {
   model <- attr(frame, "terms")
   design <- stats::model.matrix(model, frame)
@@ -29,46 +32,87 @@
   number_part <- vapply(coef_columns, function(v) paste(sort(numbers_in(v)), collapse = ":"), "")
   used <- which(abs(weights) > 1e-10)
 
-  shown <- rep(FALSE, nrow(frame))
-  columns_used <- at_zero <- numbers_used <- character()
-  sides <- NULL
-  for (part in unique(number_part[used])) {
-    w <- replace(weights, number_part != part, 0)
-    named <- unique(coef_columns[used[number_part[used] == part]])
-    numbers <- numbers_in(named[[1]])
-    larger <- Filter(function(term) any(vapply(named, function(v) all(v %in% term) && length(term) > length(v), NA)), term_columns)
-    interacting <- Filter(function(term) setequal(numbers_in(term), numbers), larger)
-    columns <- intersect(names(frame)[is_group], unlist(c(named, interacting)))
-    at_zero <- union(at_zero, setdiff(numbers_in(unique(unlist(larger))), numbers))
-
+  # What the coefficients of one part, or of several, are about: the columns they name, and the groups in
+  # those and in the columns that interact with them.
+  look_at <- function(parts) {
+    found <- lapply(parts, function(part) {
+      named <- unique(coef_columns[used[number_part[used] == part]])
+      numbers <- numbers_in(named[[1]])
+      larger <- Filter(function(term) any(vapply(named, function(v) all(v %in% term) && length(term) > length(v), NA)), term_columns)
+      interacting <- Filter(function(term) setequal(numbers_in(term), numbers), larger)
+      list(named = unlist(named), all = unlist(c(named, interacting)), numbers = numbers, larger = unlist(larger))
+    })
+    pick <- function(what) unique(unlist(lapply(found, `[[`, what)))
+    columns <- intersect(names(frame)[is_group], pick("all"))
     groups <- if (length(columns)) unique(frame[columns]) else frame[1L, 0L, drop = FALSE]
-    rows <- .design_at_groups(frame, groups, numbers)
-    rows[, number_part != part] <- 0
-    in_groups <- function(i) .group_key(frame[columns]) %in% .group_key(groups[i, , drop = FALSE])
-
-    if (!length(numbers) && length(unique(number_part[used])) == 1L) {
-      pairs <- .rows_that_differ_by(rows, w)
-      if (nrow(pairs)) {
-        name <- function(i) vapply(groups[i, , drop = FALSE], as.character, "")
-        up <- name(pairs[1, 1]); down <- name(pairs[1, 2])
-        sides <- list(columns = columns[up != down], up = up[up != down], down = down[up != down])
-        shown <- in_groups(unique(c(pairs)))
-        columns_used <- columns
-        break
-      }
-    }
-    # Prefer the baseline of the columns that only interact, because that is what the contrast means
+    # The baseline of the columns that only interact, because that is what the contrast means
     baseline <- rep(TRUE, nrow(groups))
-    for (v in setdiff(columns, unlist(named))) baseline <- baseline & groups[[v]] == levels(frame[[v]])[1]
-    share <- if (any(baseline)) .rows_adding_to(rows[baseline, , drop = FALSE], w)
-    if (is.null(share)) {
-      baseline[] <- TRUE
-      share <- .rows_adding_to(rows, w)
+    for (v in setdiff(columns, pick("named"))) baseline <- baseline & groups[[v]] == levels(frame[[v]])[1]
+    list(
+      columns = columns, groups = groups, baseline = baseline, numbers = pick("numbers"),
+      other_numbers = setdiff(numbers_in(pick("larger")), pick("numbers"))
+    )
+  }
+  in_groups <- function(on, i) .group_key(frame[on$columns]) %in% .group_key(on$groups[i, , drop = FALSE])
+  # The share of each row that adds up to w: from the baseline groups if that is possible
+  share_of <- function(rows, baseline, w) {
+    for (take in list(baseline, rep(TRUE, length(baseline)))) {
+      a <- if (any(take)) .rows_adding_to(rows[take, , drop = FALSE], w)
+      if (!is.null(a)) return(replace(numeric(length(take)), take, a))
     }
-    if (is.null(share)) stop("This contrast needs a combination of groups that has no samples.", call. = FALSE)
-    shown <- shown | in_groups(which(baseline)[abs(share) > 1e-8])
-    columns_used <- union(columns_used, columns)
-    numbers_used <- union(numbers_used, numbers)
+    NULL
+  }
+
+  parts <- unique(number_part[used])
+  shown <- rep(FALSE, nrow(frame))
+  columns_used <- numbers_used <- character()
+  sides <- at <- NULL
+  if ("" %in% parts) {
+    # A comparison of groups, with each number held at one value
+    on <- look_at(parts)
+    of_groups <- replace(weights, number_part != "", 0)
+    rows <- .design_at_groups(frame, on$groups)
+    rows[, number_part != ""] <- 0
+    pairs <- .rows_that_differ_by(rows, of_groups)
+    values <- lapply(seq_len(nrow(pairs)), function(i) {
+      .numbers_held_at(weights, frame, on$groups, replace(numeric(nrow(rows)), pairs[i, ], c(1, -1)))
+    })
+    fits <- which(!vapply(values, is.null, NA))
+    if (length(fits)) {
+      at <- values[[fits[1]]]
+      pairs <- pairs[fits[vapply(values[fits], identical, NA, at)], , drop = FALSE]
+      name <- function(i) vapply(on$groups[i, , drop = FALSE], as.character, "")
+      up <- name(pairs[1, 1]); down <- name(pairs[1, 2])
+      sides <- list(columns = on$columns[up != down], up = up[up != down], down = down[up != down])
+      shown <- in_groups(on, unique(c(pairs)))
+    } else {
+      share <- share_of(rows, on$baseline, of_groups)
+      if (!is.null(share)) at <- .numbers_held_at(weights, frame, on$groups, share)
+      if (!is.null(at)) shown <- in_groups(on, which(abs(share) > 1e-8))
+    }
+    if (!is.null(at)) columns_used <- on$columns
+  }
+  if (is.null(at)) {
+    # A trend, or a sum of a trend and a comparison of groups. Each part is looked at on its own.
+    other_numbers <- character()
+    for (part in parts) {
+      on <- look_at(part)
+      w <- replace(weights, number_part != part, 0)
+      # Per unit of the number. A curve such as poly(Day, 2) has several columns, one unit of each.
+      units <- expand.grid(lapply(stats::setNames(on$numbers, on$numbers), function(v) seq_len(NCOL(frame[[v]]))))
+      n_units <- max(1L, nrow(units))
+      rows <- do.call(rbind, lapply(seq_len(n_units), function(i) {
+        .design_at_groups(frame, on$groups, lapply(units[i, , drop = FALSE], function(j) as.numeric(seq_len(j) == j)))
+      }))
+      rows[, number_part != part] <- 0
+      share <- share_of(rows, rep(on$baseline, n_units), w)
+      if (is.null(share)) stop("This contrast needs a combination of groups that has no samples.", call. = FALSE)
+      shown <- shown | in_groups(on, which(rowSums(matrix(abs(share) > 1e-8, nrow(on$groups))) > 0))
+      columns_used <- union(columns_used, on$columns)
+      numbers_used <- union(numbers_used, on$numbers)
+      other_numbers <- union(other_numbers, on$other_numbers)
+    }
+    at <- lapply(stats::setNames(nm = setdiff(other_numbers, numbers_used)), function(v) 0)
   }
 
   cells <- frame[shown, , drop = FALSE]
@@ -76,7 +120,7 @@
   shared <- setdiff(columns_used, varying)
   within <- c(
     vapply(shared, function(v) as.character(cells[[v]][1]), ""),
-    stats::setNames(rep("0", length(at_zero)), at_zero)
+    vapply(at, function(x) paste(unique(format(x, digits = 6, trim = TRUE)), collapse = ", "), "")
   )
 
   if (length(varying)) {
@@ -90,8 +134,8 @@
     }
   } else {
     group <- rep("All samples", nrow(cells))
-    by_number <- length(numbers_used) == 1L && is.null(dim(cells[[numbers_used]]))
-    order <- if (by_number) base::order(cells[[numbers_used]]) else seq_len(nrow(cells))
+    # The first column of a curve goes up with the number
+    order <- if (length(numbers_used) == 1L) base::order(as.matrix(cells[[numbers_used]])[, 1]) else seq_len(nrow(cells))
   }
   up <- "Up"; down <- "Down"
   if (!is.null(sides)) {
@@ -112,9 +156,10 @@
   do.call(paste, c(lapply(x, as.character), sep = "\r"))
 }
 
-# The row of the design for each combination of groups. Other columns are at their baseline. A number
-# is 1 if the contrast is about it, and 0 if not.
-.design_at_groups <- function(frame, groups, numbers) {
+# The row of the design for each combination of groups. Other columns are at their baseline.
+# values: the value of each number, by name. A number that is not in it is 0. A column that is a matrix,
+# such as poly(Day, 2), takes one value per column, and zeros can be left out at the end.
+.design_at_groups <- function(frame, groups, values = list()) {
   at <- frame[rep(1L, nrow(groups)), , drop = FALSE]
   for (v in names(frame)) {
     if (v %in% names(groups)) {
@@ -122,11 +167,30 @@
     } else if (is.factor(frame[[v]])) {
       at[[v]] <- factor(rep(levels(frame[[v]])[1], nrow(groups)), levels = levels(frame[[v]]))
     } else {
-      at[[v]][] <- as.numeric(v %in% numbers)
+      value <- c(values[[v]], numeric(NCOL(frame[[v]])))[seq_len(NCOL(frame[[v]]))]
+      at[[v]][] <- rep(value, each = nrow(groups))
     }
   }
   attr(at, "terms") <- attr(frame, "terms")
   stats::model.matrix(attr(frame, "terms"), at)
+}
+
+# The value of each number at which these shares of the groups give the contrast. Only numbers that change
+# the comparison are in it. NULL if there are no such values, as in Drug at day 7 minus Ctrl at day 0.
+.numbers_held_at <- function(weights, frame, groups, share) {
+  total <- function(values) drop(crossprod(.design_at_groups(frame, groups, values), share))
+  at_zero <- total(list())
+  values <- list()
+  for (v in names(frame)[!vapply(frame, is.factor, NA)]) {
+    per_unit <- vapply(seq_len(NCOL(frame[[v]])), function(j) {
+      total(stats::setNames(list(as.numeric(seq_len(j) == j)), v)) - at_zero
+    }, numeric(length(weights)))
+    per_unit <- matrix(per_unit, length(weights))
+    size <- colSums(per_unit^2)
+    if (all(size < 1e-16)) next
+    values[[v]] <- ifelse(size < 1e-16, 0, zapsmall(drop(crossprod(per_unit, weights)) / pmax(size, 1e-16)))
+  }
+  if (max(abs(total(values) - weights)) < 1e-6 * max(1, abs(weights))) values
 }
 
 # Pairs of rows (a, b) of x with a - b = w.

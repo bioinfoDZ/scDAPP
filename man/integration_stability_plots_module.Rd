@@ -12,7 +12,8 @@ integration_stability_plots_module(
   label_top_k = 10L,
   save = !is.null(outdir),
   width = 10,
-  height = 7
+  height = 7,
+  picks = NULL
 )
 }
 \arguments{
@@ -35,6 +36,10 @@ Jaccard scatter (default 10).}
 height are computed from the sweep grid (see \code{?cluster_stability_sweep} docs).}
 
 \item{width, height}{Ignored when \code{save = TRUE} (reserved for compatibility).}
+
+\item{picks}{Table of the combinations used for each cutoff, as
+\code{auto_integration_cluster_params()} returns it. When \code{NULL}, only
+\code{selected_params_i} is marked.}
 }
 \value{
 List with \code{plots} (named ggplot objects), \code{plot_dims}
@@ -44,7 +49,8 @@ List with \code{plots} (named ggplot objects), \code{plot_dims}
 \description{
 Builds diagnostic plots from \code{cluster_stability_sweep()} tables:
 ranked combined-score bar chart (params on Y), PC x resolution heatmap,
-ARI vs Jaccard scatter (selected point drawn last), bootstrap ARI boxplots
+ARI vs Jaccard scatter, bootstrap ARI boxplots
 and reference cluster-count bars (params on Y), and a per-cluster Jaccard
-heatmap for the selected parameter combination only (tile values annotated).
+heatmap for the main parameter combination (tile values annotated). The
+combinations that are used are marked with their cutoff.
 }

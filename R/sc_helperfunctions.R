@@ -328,10 +328,13 @@ pseudobulk <- function(obj, grouping_colname_in_md, metadata, rawh5_path, assay,
 
       #read in raw mat
       mat <- .read_h5_counts(rawh5_path)
-      if (!all(colnames(sobj) %in% colnames(mat))) {
-        stop('Some cells of the Seurat object are not in ', rawh5_path, '. The cell names must be the barcodes of the file.')
+      # Objects of the pipeline have the barcodes of the file in RawBarcode
+      barcodes <- if (is.null(md$RawBarcode)) colnames(sobj) else as.character(md$RawBarcode)
+      if (!all(barcodes %in% colnames(mat))) {
+        stop('Some cells of the Seurat object are not in ', rawh5_path, '. The cell names, or the column RawBarcode, must be the barcodes of the file.')
       }
-      mat <- mat[, colnames(sobj), drop = FALSE]
+      mat <- mat[, barcodes, drop = FALSE]
+      colnames(mat) <- colnames(sobj)
 
     } else{
 

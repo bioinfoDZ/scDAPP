@@ -43,7 +43,7 @@ Alternatively, the pipeline accepts Seurat objects if `input_seurat_obj` is set 
 
 Save each Seurat object as individual .rds files using the `saveRDS()` R command or .qs2 files using the "qs2" library: `qs2::qs_save()`. Each sample should be named "SampleXYZ1.rds" and so on. The sample names should match the "Sample" column of the `sample_metadata.csv` file as explained below. The pipeline will use the "RNA" assay and the "counts" layer/slot of the Seurat objects.
 
-The integration writes its own cell metadata columns `Barcode`, `scBarcode`, `barcodes`, `Set`, `UMI`, `nGene`, `mito`, `sizefactor` and `Cluster`. If your objects already have columns with these names, they are kept as `input_Barcode`, `input_Cluster` and so on.
+The pipeline needs these cell metadata columns for itself: `Barcode`, `RawBarcode`, `Code`, `Sample`, `Condition`, `scBarcode`, `barcodes`, `Set`, `UMI`, `nGene`, `mito`, `sizefactor` and `Cluster`. If your objects already have columns with these names and other values, they are kept as `input_Barcode`, `input_Cluster` and so on. How cells are named in the output is explained in [Cell names](#cell-names).
 
 For [hashed](https://cite-seq.com/cell-hashing/) or [multiplexed](https://www.10xgenomics.com/support/software/cell-ranger/latest/analysis/running-pipelines/cr-3p-multi) inputs, this option can also be used. We recommend splitting all of the samples apart into separate Seurat objects even if they are from the same hash / CMO pool, thus, batch correction occurs 
 
@@ -301,9 +301,23 @@ In v2.0, we introduced a data-driven approach for the selection of key parameter
 
 Clustering uses `pcs_int` principal components (default 30) and `res_int` Louvain resolution (default 0.5). Set either argument, or both, to "auto" to run a bootstrap stability sweep before the final integration. 
 
-Each candidate is clustered on the full data and on repeated subsamples (50 replicates of 80% of cells, by default). The winning setting is the one with the highest combined score, an equal-weight average of the mean adjusted Rand index and the mean per-cluster Jaccard index. The PC grid is `stability_sweep_maxPCs` (5, 10, 15, 20, 25, 30, 40, 50) and the resolution grid is `stability_sweep_res` (0.1 to 1.5 in steps of 0.2). `stability_numreps` and `stability_propcells.perrep` change the bootstrap, and `stability_workernum` sets the cores for the sweep (default `workernum`). Scores, plots, and the selected parameters are written under "multisample_integration/cluster_stability" and summarized in the HTML report under section "Automated integration parameter sweep". Those selected parameters are then used for the final clustering and downstream analysis. The full default grid can take many hours to run.
+Each candidate is clustered on the full data and on repeated subsamples (50 replicates of 80% of cells, by default). Its stability score is an equal-weight average of the mean adjusted Rand index and the mean per-cluster Jaccard index. The PC grid is `stability_sweep_maxPCs` (5, 10, 15, 20, 25, 30, 40, 50) and the resolution grid is `stability_sweep_res` (0.1 to 1.5 in steps of 0.2). `stability_numreps` and `stability_propcells.perrep` change the bootstrap, and `stability_workernum` sets the cores for the sweep (default `workernum`). The full default grid can take many hours to run.
 
-This criterion tends to favor fewer, larger clusters, because small clusters are less reproducible under subsampling. Nevertheless, it is still a useful check on parameters that would otherwise be chosen by hand, or arbitrarily. If you want a different resolution for biological reasons, sort the per-parameter table by "combinedscore" and compare "nClust_Ref" for the top-scoring rows, or use the cluster-count plot, which shows the full grid.
+The highest score nearly always belongs to a few large clusters, because small clusters are harder to find again in a subsample. The score is therefore used as a minimum, with two settings:
+
+- `stability_cutoffs` (default `c(0.6, 0.75, 0.9)`): for each cutoff, the setting with the most clusters is taken among those that reach it. A cluster only counts if it is reproducible, which means a mean Jaccard overlap of at least 0.6. With equal numbers, the higher score wins.
+- `stability_main_cutoff` (default 0.75): the cutoff whose clusters are the main ones. They are used for markers, composition, Milo, DE, pathways and ORA.
+
+The clusters of all cutoffs are columns of the integrated object, such as `RISC_Louvain_npc30_res0.9`. `seurat_clusters` has the main ones. A cutoff with another number of PCs also has its own embedding and UMAP in the object, with names that end in `_npc<PCs>`. `sobjint@misc$scDAPP$stability_cutoffs` lists the setting, the column and the reductions of each cutoff. The HTML report shows the scores in the section "Automated integration parameter sweep". The section "Clusters at other stability cutoffs" has the UMAP, the marker genes and the cell types of the other clusters, and shows how they relate to the main ones.
+
+If you prefer the clusters of another cutoff, there are two ways, and neither needs another sweep:
+
+- Run `comparative_module()` on the integrated object, with the column of that cutoff as `grouping_variable`. The results of the pipeline stay as they are. See the [vignette](downstream_postpipeline/Subclustering_and_ComparativeModule_Vignette.md).
+- Run the pipeline again in the same `outdir` with another `stability_main_cutoff` or other `stability_cutoffs`. The sweep is reused. If the main clusters change, the final integration and everything after it are done again.
+
+If no setting reaches a cutoff, the one with the highest score is used, and the report says so. `stability_cutoffs = NULL` takes the highest score, without cutoffs.
+
+Scores, plots and the clusters of every setting are written to "multisample_integration/cluster_stability". `perparam_meanscores.csv` has the score and number of clusters of every setting, and `stability_cutoffs.csv` those that are used.
 
 
 <br />
@@ -399,14 +413,16 @@ Please note, as of v1.3.0 (after ~Jan 3 2025), it is now possible to pre-calcula
 
 
 - `pcs_indi` integer, default = 30; number of PCs to use in individual sample processing / clustering
-- `res_indi` numeric, default = 0.5; Louvain resolution for individual sample clustering via Seurat. Per-sample cluster markers are written under `individualsample_analysis/individualsample_clustermarkers/markers-PCs_{pcs_indi}-res_{res_indi}/`, including a combined `all_samples_clustermarkers.csv` (one row per marker with a `Sample` column).
-- `pcs_int` integer or `"auto"`, default = 30; number of PCs for integrated clustering. With `"auto"`, PCs are chosen by bootstrap cluster stability (ARI + Jaccard) before the final integration run.
+- `res_indi` numeric, default = 0.5; Louvain resolution for individual sample clustering via Seurat. Per-sample cluster markers are written under `individualsample_analysis/individualsample_clustermarkers/markers-PCs_{pcs_indi}-res_{res_indi}/`, in `all_samples_clustermarkers.csv` (one row per marker with a `Sample` column).
+- `pcs_int` integer or `"auto"`, default = 30; number of PCs for integrated clustering. With `"auto"`, PCs are chosen by [bootstrap cluster stability](#3-pcs_int-and-res_int--auto-stability-based-selection-of-integrated-clustering-parameters) before the final integration run.
 - `res_int` numeric or `"auto"`, default = 0.5; Louvain resolution for integrated clustering. With `"auto"`, resolution is chosen the same way. Either or both may be `"auto"`.
 - `stability_outdir` optional; folder for stability CSVs and checkpoints (default: `<outdir>/multisample_integration/cluster_stability` when auto is used).
 - `stability_numreps` bootstrap replicates for auto tuning (default 50).
 - `stability_sweep_maxPCs` PC values tested when `pcs_int = "auto"` (default `c(5, 10, 15, 20, 25, 30, 40, 50)`).
 - `stability_sweep_res` resolutions tested when `res_int = "auto"` (default `seq(0.1, 1.5, by = 0.2)`).
 - `stability_propcells.perrep` fraction of cells per bootstrap (default 0.8).
+- `stability_cutoffs` numbers between 0 and 1, default `c(0.6, 0.75, 0.9)`; stability scores for auto tuning. For each, the setting with the most reproducible clusters is taken among those that reach it. `NULL` takes the setting with the highest score.
+- `stability_main_cutoff` one of `stability_cutoffs`, default 0.75; its clusters are used for markers, composition, Milo, DE, pathways and ORA.
 
 
 - `RISC_louvain_neighbors` integer, default = 10; number of nearest neighbors to consider during clustering; see `RISC::scCluster()`
@@ -435,6 +451,7 @@ Running with multiple CPU threads ("workers") can speed up the analysis, *especi
 
 - `workernum` integer, workers for final RISC integration (`InPlot`, `scMultiIntegrate`), per-sample parallel steps, and Dream DE, default = 1.
 - `saving_algorithm` `"qs2"` (default) or `"RDS"`. `"qs2"` writes pipeline objects with the qs2 format, which is faster for large Seurat objects. Sample, reference, and marker inputs may be either `.rds` or `.qs2`.
+- `write_separate_tables` T/F, default T; whether to also write the results in separate files per comparison and cluster, as v1.3.1 did. See [Joined and separate tables](#joined-and-separate-tables). Most users can set this to F.
 - `stability_workernum` integer or NULL; workers for cluster-stability auto-tuning only (`pcs_int`/`res_int = "auto"`). Defaults to `workernum` when NULL. On HPC, request `max(workernum, stability_workernum)` CPUs when using auto tuning.
 
 If on HPC, make sure to also request the appropriate number of CPUs, for example by adding the following two lines to the SBATCH header for 10 cpus:
@@ -580,26 +597,60 @@ outdir/
 │   └── labeltransfer/
 └── multisample_integration/
     ├── data_objects/                       # Seurat-object_integrated.qs2, RISC-object_integrated.qs2, integration_meta.qs2
-    ├── cluster_stability/                  # perparam_meanscores.csv, plots/
+    ├── cluster_stability/                  # perparam_meanscores.csv, stability_cutoffs.csv, plots/, reference/
     ├── integration_summaryplots/
-    ├── markergenes_intclusters/
+    ├── markergenes_intclusters/            # intmarkers-npc{PCs}-res{resolution}.csv, for the clusters of each cutoff
     ├── celltype_marker_prediction/
     │   └── integrated/
     ├── labeltransfer/
-    ├── compositional_proportion_analysis/
+    ├── compositional_proportion_analysis/  # composition_results.csv
     │   └── Propellertest/{label}/
     ├── differentialexpression_crosscondition/   # all / significant / summary CSVs
-    │   └── plots/{label}.pdf
+    │   ├── plots/{label}.pdf
+    │   └── {label}/                            # separate tables
     ├── pathwayanalysis_crosscondition/
     │   ├── pathway_results.csv                 # flat GSEA table
     │   ├── DE_pathways_plot_objects_list.qs2   # same table only; plot objects are not saved
-    │   └── {label}/                            # SummaryDotPlots.pdf, LeadingEdgeMeanHeatmaps.pdf (pseudobulk only), category/cluster tables
+    │   └── {label}/                            # SummaryDotPlots.pdf, LeadingEdgeMeanHeatmaps.pdf (pseudobulk only), separate tables
     └── differential_abundance_Milo/{label}/     # da_results.csv, beeswarm, neighborhood graph, MA plot
 ```
 
-`unfiltered_Seurat_objects/` is written only when `cluster_unfiltered = TRUE`. `overrepresentation_pathway_analysis/{label}/` is written only when `run_ORA = TRUE`. `cluster_stability/` is written only when `pcs_int` or `res_int` is `"auto"`. `differential_abundance_Milo/` is written only when `run_MILO = TRUE` and `Pseudobulk_mode = TRUE`. `labeltransfer/` is written only when `use_labeltransfer = TRUE`. Object files are `.qs2` by default; `saving_algorithm = "RDS"` writes `.rds` instead.
+`unfiltered_Seurat_objects/` is written only when `cluster_unfiltered = TRUE`. `overrepresentation_pathway_analysis/`, with `ora_results.csv`, is written only when `run_ORA = TRUE`. `cluster_stability/` is written only when `pcs_int` or `res_int` is `"auto"`. `differential_abundance_Milo/` is written only when `run_MILO = TRUE` and `Pseudobulk_mode = TRUE`. `labeltransfer/` is written only when `use_labeltransfer = TRUE`. Object files are `.qs2` by default; `saving_algorithm = "RDS"` writes `.rds` instead.
 
 The .HTML file contains a report summarizing all steps and results of the analysis. Its **Run time** section lists wall-clock time for each code chunk in the order it ran, then the total hours for the whole report. Its **Warnings** section lists what was left out or could not be done, such as clusters without enough samples, and the log of the run has all messages. The folders contain information including plots, marker .csv files (which can be opened with Excel), and Seurat / RISC objects which can be used for downstream analysis.
+
+### Joined and separate tables
+
+The results of all comparisons and clusters are always written to one joined table per analysis. The columns `label` and `cluster` say which comparison and cluster a row belongs to, so one table can be filtered for any of them.
+
+With `write_separate_tables = TRUE` (default), the same results are also written to separate files, one per comparison and cluster, with the file names and columns of v1.3.1:
+
+| Analysis | Joined table, always written | Separate files, as in v1.3.1 |
+|---|---|---|
+| DE | `differentialexpression_crosscondition/crosscondition_DE_..._all.csv` and `..._significant.csv` | `{label}/{cluster}.csv` |
+| Numbers of DEGs | `differentialexpression_crosscondition/crosscondition_DE_..._numDEGs_summary.csv` | `{label}_numDEGs_summary.csv` |
+| GSEA | `pathwayanalysis_crosscondition/pathway_results.csv` | `{label}/{category}/{cluster}/pathwaytable.csv` |
+| ORA | `overrepresentation_pathway_analysis/ora_results.csv` | `{label}/{category}/significantpathways_{cluster}.csv` |
+| Composition | `compositional_proportion_analysis/composition_results.csv` | `Propellertest/{label}/CompositionAnalysis.csv`, or `2PropZtest/{label}/...` without replicates |
+| Cluster markers of the samples | `individualsample_clustermarkers/markers-.../all_samples_clustermarkers.csv` | `{Code}_clustermarkers.csv` |
+
+All information is in the joined tables. The separate files are kept for backwards compatibility, so that scripts made for v1.3.1 still find their files. Most users may want to set `write_separate_tables = FALSE`. Two details of the separate files:
+
+- In the DE files, the count columns are those of the samples that are compared. A cluster that was not tested has no file, and `NA` in the summary, where v1.3.1 had 0.
+- Values can differ from those of v1.3.1, because the analysis itself has changed.
+
+### Cell names
+
+Every cell is named `<Code>_<barcode>`, with the barcode as it is in your input, for example `Control1_AAACCTGAGCAGCGTA-1`. The name is the same in the objects of the samples, in the integrated Seurat object and in the RISC object, so cells can be matched between them by name. The first metadata columns are the same in every Seurat object:
+
+- `Barcode`: the name of the cell
+- `RawBarcode`: the barcode as in your input
+- `Code`, `Sample`, `Condition`: from `sample_metadata`
+- `orig.ident`: the same as `Code`
+
+The barcode is not changed or shortened, because published data has barcodes of many forms. To find the sample or the barcode of a cell, use the columns and do not split the name. Objects made with earlier versions can have other cell names.
+
+### Assays and layers
 
 Assays and layers in the integrated Seurat object at `multisample_integration/data_objects/Seurat-object_integrated.qs2` depend on `integration_method`:
 

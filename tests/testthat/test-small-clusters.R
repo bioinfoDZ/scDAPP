@@ -31,7 +31,7 @@ test_that("counts and shares of expressing cells are those of the cells", {
 
 test_that("a cluster that was not tested is not shown as a cluster without DEGs", {
   d <- out_dir(); de <- run_de(obj, md, comps, outdir_int = d); why <- attr(de, "untested"); expect_equal(why$cluster, "cluster_3"); expect_match(why$reason, "fewer than two samples in KO with at least 10 cells")
-  s <- read.csv(list.files(d, "numDEGs_summary", recursive = TRUE, full.names = TRUE)); expect_equal(is.na(s$n_up), c(FALSE, FALSE, TRUE)); expect_equal(nzchar(s$not_tested) & !is.na(s$not_tested), c(FALSE, FALSE, TRUE))
+  s <- read.csv(list.files(d, "^crosscondition_DE.*numDEGs_summary", recursive = TRUE, full.names = TRUE)); expect_equal(is.na(s$n_up), c(FALSE, FALSE, TRUE)); expect_equal(nzchar(s$not_tested) & !is.na(s$not_tested), c(FALSE, FALSE, TRUE))
   p <- quiet(scDAPP:::.de_report_plots(obj, de, scDAPP:::.resolve_comparisons(comps, md), "seurat_clusters", TRUE, "RNA", "data", TRUE, crosscondition_de_threshold_defaults(TRUE), NULL, out_dir()))$KO_vs_WT
   expect_equal(is.na(p$numdegs_kable$KO_high), c(FALSE, FALSE, TRUE)); expect_equal(p$untested$cluster, "cluster_3"); expect_true("  not tested" %in% unlist(lapply(ggplot2::ggplot_build(p$deg_count_barplot)$data, `[[`, "label")))
 })

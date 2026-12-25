@@ -9,8 +9,12 @@
   params_to_run,
   savedir,
   filename_prefix = "",
-  verbose = FALSE
+  verbose = FALSE,
+  embeddingdir = NULL
 )
+}
+\arguments{
+\item{embeddingdir}{Folder for the embedding of each PC count, for the full data. \code{NULL} saves none.}
 }
 \description{
 Save integrate+cluster results grouped by PC (integrate once per PC, cluster all res)

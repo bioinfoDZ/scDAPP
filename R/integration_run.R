@@ -26,12 +26,17 @@
 #' @param stability_sweep_maxPCs PC grid for auto \code{pcs_int}.
 #' @param stability_sweep_res Resolution grid for auto \code{res_int}.
 #' @param stability_propcells.perrep Cell fraction per bootstrap replicate.
+#' @param stability_cutoffs,stability_main_cutoff Which combinations of the sweep are
+#'   used, see \code{auto_integration_cluster_params()}. The main one is integrated
+#'   and clustered. The clusters of the others are added as columns, with their
+#'   embedding and UMAP if they use another number of PCs.
 #' @param pipeline_outdir Pipeline root outdir for \code{.scdapp_resume/} (default: parent of \code{outdir_int}).
 #' @return List with \code{sobjint}, \code{int_clust_lab}, \code{ip}, \code{config}.
 #'   For RISC, also \code{refscore} (legacy auto named vector or NULL),
 #'   \code{selected_risc_reference}, and \code{risc_reference_selection}.
 #'   All three are \code{NULL} for Seurat methods.
-#'   When auto tuning was used, includes \code{stability} and \code{auto_selection}.
+#'   When auto tuning was used, includes \code{stability} and \code{auto_selection},
+#'   whose \code{picks} has the cluster column and reductions of each cutoff.
 #' @export
 run_integration <- function(
     integration_method = "RISC",
@@ -55,10 +60,13 @@ run_integration <- function(
     stability_sweep_res = seq(0.1, 1.5, by = 0.2),
     stability_propcells.perrep = 0.8,
     pipeline_outdir = NULL,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    stability_cutoffs = c(0.6, 0.75, 0.9),
+    stability_main_cutoff = 0.75
 ) {
   integration_method <- match.arg(integration_method, integration_method_choices())
   auto_requested <- .integration_param_needs_auto(pcs_int, res_int)
+  if (auto_requested) .check_stability_cutoffs(stability_cutoffs, stability_main_cutoff)
 
   if (is.null(pipeline_outdir) || !nzchar(as.character(pipeline_outdir)[1])) {
     pipeline_outdir <- normalizePath(file.path(outdir_int, ".."), mustWork = FALSE)
@@ -98,7 +106,7 @@ run_integration <- function(
         "Pipeline resume: loading completed stability sweep from ",
         stability_outdir
       )
-      auto_result <- .resume_load_stability_auto_selection(stability_outdir)
+      auto_result <- .resume_load_stability_auto_selection(stability_outdir, stability_cutoffs, stability_main_cutoff)
     } else {
       .resume_invalidate_from(pipeline_outdir, "stability", saving_algorithm)
       if (is.null(tmpobjdir) && !is.null(outdir_indi)) {
@@ -128,7 +136,9 @@ run_integration <- function(
         RISC_louvain_neighbors = RISC_louvain_neighbors,
         input_seurat_obj = input_seurat_obj,
         verbose = TRUE,
-        saving_algorithm = saving_algorithm
+        saving_algorithm = saving_algorithm,
+        stability_cutoffs = stability_cutoffs,
+        stability_main_cutoff = stability_main_cutoff
       )
       .resume_mark_ok(pipeline_outdir, "stability", fp_stab, saving_algorithm)
     }
@@ -218,6 +228,17 @@ run_integration <- function(
       risc_reference_selection = meta$risc_reference_selection,
       risc_reference_mode = meta$risc_reference_mode
     )
+    if (!is.null(auto_result)) {
+      # The cutoffs may have changed since the object was saved
+      added <- .add_stability_clusters(res$sobjint, auto_result$picks, config, stability_outdir, saving_algorithm)
+      res$sobjint <- added$obj
+      auto_result$picks <- added$picks
+      if (added$changed) {
+        write_scdapp_object(
+          added$obj, file.path(outdir_int_objects, "Seurat-object_integrated"), saving_algorithm = saving_algorithm, nthreads = workernum
+        )
+      }
+    }
   } else {
     .resume_invalidate_from(pipeline_outdir, "integration", saving_algorithm)
     if (config$engine == "RISC") {
@@ -272,6 +293,11 @@ run_integration <- function(
         saving_algorithm = saving_algorithm
       )
     }
+    if (!is.null(auto_result)) {
+      added <- .add_stability_clusters(res$sobjint, auto_result$picks, config, stability_outdir, saving_algorithm)
+      res$sobjint <- added$obj
+      auto_result$picks <- added$picks
+    }
 
     write_scdapp_object(
       res$sobjint,
@@ -311,6 +337,7 @@ run_integration <- function(
     out$auto_selection <- list(
       pcs_int = auto_result$pcs_int,
       res_int = auto_result$res_int,
+      picks = auto_result$picks,
       selected_params_i = auto_result$selected_params_i,
       sweep_dir = auto_result$sweep_dir,
       selected_risc_reference = auto_result$selected_risc_reference
@@ -360,7 +387,7 @@ prepare_integration_inputs <- function(
   mdlist <- lapply(sample_metadata$Code, function(code) {
     if (!code %in% names(sobjlist)) stop("No object for the sample ", code, ".", call. = FALSE)
     sobj <- if (is.character(sobjlist)) read_scdapp_object(sobjlist[[code]], nthreads = nthreads) else sobjlist[[code]]
-    sobj <- .annotate_sobj_for_integration(sobj, sample_metadata[sample_metadata$Code == code, , drop = FALSE])
+    sobj <- .name_cells(sobj, sample_metadata[sample_metadata$Code == code, , drop = FALSE])
     if (isTRUE(input_seurat_obj)) matlist[[code]] <<- Seurat::GetAssayData(sobj, assay = "RNA", layer = "counts")
     write_scdapp_object(
       sobj,
@@ -371,6 +398,7 @@ prepare_integration_inputs <- function(
     sobj@meta.data
   })
   names(mdlist) <- sample_metadata$Code
+  .stop_if_shared_names(lapply(mdlist, rownames))
 
   matlist <- if (isTRUE(input_seurat_obj)) {
     .intersect_matlist_genes(matlist)
@@ -393,7 +421,7 @@ prepare_integration_inputs <- function(
 
 #' Run RISC scMultiIntegrate workflow and build Integrated_RISC Seurat object.
 #'
-#' @param mdlist Named list of per-sample metadata data.frames (rownames = cell barcodes).
+#' @param mdlist Named list of per-sample metadata data.frames (rownames = cell names).
 #' @param sample_metadata data.frame with Sample, Condition, Code.
 #' @param outdir_int Integrated analysis output directory.
 #' @param config List from \code{resolve_integration_config()}.
@@ -439,14 +467,7 @@ run_risc_integration <- function(
   joint_filt_genes <- .genes_in_cells(matlist, min_cells = 3L)
 
   risclist <- lapply(sample_metadata$Code, function(code) {
-    md <- mdlist[[code]]
-    mat0 <- matlist[[code]][joint_filt_genes, , drop = FALSE]
-    coldata0 <- md
-    barcodes <- stringr::str_split_fixed(rownames(coldata0), "-", 2)[, 1]
-    barcodes <- paste0(coldata0$orig.ident, ".", barcodes)
-    coldata0 <- cbind(barcodes, coldata0)
-    rowdata0 <- data.frame(Symbol = rownames(mat0), row.names = rownames(mat0))
-    RISC::readsc(mat0, coldata0, rowdata0, is.filter = FALSE)
+    .risc_sample(matlist[[code]][joint_filt_genes, , drop = FALSE], mdlist[[code]])
   })
   names(risclist) <- sample_metadata$Code
 
@@ -561,13 +582,14 @@ run_risc_integration <- function(
       data0,
       eigens = eigens,
       var.gene = var0,
-      adjust = FALSE
+      adjust = FALSE,
+      add.Id = names(data0)
     )
   } else {
     data0 <- RISC::scMultiIntegrate(
       objects = data0,
       eigens = eigens,
-      add.Id = NULL,
+      add.Id = names(data0),
       var.gene = var0,
       align = "OLS",
       npc = 50,
@@ -606,12 +628,8 @@ run_risc_integration <- function(
   umap <- data0@DimReduction$cell.umap
   pca <- data0@DimReduction$cell.pls
 
-  if ("scBarcode" %in% colnames(md) && !"Barcode" %in% colnames(md)) {
-    md$Barcode <- md$scBarcode
-  }
-
+  md <- md[setdiff(colnames(md), .risc_cell_columns)]
   int_clust_lab <- .integration_cluster_column(config)
-  # By name: Cluster is not the last column if the input already had one
   colnames(md)[colnames(md) == "Cluster"] <- int_clust_lab
 
   risc_assay <- config$integrated_assay

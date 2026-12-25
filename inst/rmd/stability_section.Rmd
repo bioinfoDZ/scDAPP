@@ -24,20 +24,35 @@ cat(sprintf(
   '
 ## Automated integration parameter sweep
 
-When `pcs_int` and/or `res_int` is `"auto"`, the pipeline tests a grid of integration PC counts (`stability_sweep_maxPCs`; %d value(s) here) by Louvain resolutions (`stability_sweep_res`; %d value(s) here). For each combination it first clusters the full integrated dataset (the reference clustering), then draws %d bootstrap replicates, each keeping %s%% of cells, and reclusters those subsets with the same PC count and resolution. Stability is the mean Adjusted Rand Index (ARI) of bootstrap clusterings versus the reference, plus the mean of per-cluster Jaccard overlaps (best-matching bootstrap cluster per reference cluster).
-
-Automatic tuning selected **%d** principal components and Louvain resolution **%s** (parameter id `%s`) by maximizing a combined bootstrap stability score: `0.5 * mean ARI + 0.5 * mean per-cluster Jaccard`. Ranked plots use a short `PCN / res R` label; tables keep the full `PCs_1-N.res_R` id.%s Full tables and PDF copies of these plots are in `%s`.
+When `pcs_int` and/or `res_int` is `"auto"`, the pipeline tests a grid of integration PC counts (`stability_sweep_maxPCs`; %d value(s) here) by Louvain resolutions (`stability_sweep_res`; %d value(s) here). For each combination it first clusters the full integrated dataset (the reference clustering), then draws %d bootstrap replicates, each keeping %s%% of cells, and reclusters those subsets with the same PC count and resolution. The stability score is `0.5 * mean ARI + 0.5 * mean per-cluster Jaccard`: the Adjusted Rand Index (ARI) compares a bootstrap clustering with the reference as a whole, and the Jaccard overlap compares each reference cluster with its best-matching bootstrap cluster.%s
 
 ',
   .stab_n_pc,
   .stab_n_res,
   as.integer(stability_numreps)[1],
   sprintf("%.0f", 100 * as.numeric(stability_propcells.perrep)[1]),
-  int_auto_selection$pcs_int,
-  int_auto_selection$res_int,
-  stab_mod$selected_params_i,
-  .stab_ref_note,
-  int_auto_selection$sweep_dir
+  .stab_ref_note
+))
+.picks <- int_auto_selection$picks
+.main <- scDAPP:::.main_pick(.picks)
+if (is.na(.main$cutoff)) {
+  cat(sprintf(
+    'No cutoffs were set (`stability_cutoffs`), so the combination with the highest score is used: **%d** principal components and Louvain resolution **%s**.\n\n',
+    .main$pcs_int, .main$res_int
+  ))
+} else {
+  cat(sprintf(
+    'The highest score nearly always belongs to a few large clusters, because they are the easiest to find again. So the score is used as a minimum. For each cutoff in `stability_cutoffs`, the combination with the most clusters is taken among those that reach it. A cluster only counts if it is reproducible, with a mean Jaccard overlap of at least %s. With equal numbers, the higher score wins.\n\nThe main cutoff is **%s** (`stability_main_cutoff`). Its combination, **%d** principal components and Louvain resolution **%s**, gives the main clusters, which are used in every later step.\n\n',
+    scDAPP:::.reproducible_jaccard, .main$cutoff, .main$pcs_int, .main$res_int
+  ))
+  print(knitr::kable(scDAPP:::.pick_table(.picks), row.names = FALSE, col.names = c(
+    'Cutoff', 'PCs', 'Resolution', 'Stability score', 'Clusters', 'Reproducible clusters', 'Column in the integrated object', 'Use'
+  )))
+  cat('\n\n')
+}
+cat(sprintf(
+  'Tables and PDF copies of the plots below are in `%s`. Its `reference/` folder has the clusters of every combination, so the cutoffs can be changed in a rerun without another sweep.\n\n',
+  gsub('/+', '/', int_auto_selection$sweep_dir)
 ))
 cat(stability_note)
 ```
@@ -46,7 +61,7 @@ cat(stability_note)
 cat('
 ### Cluster stability by parameter combination
 
-This ranked barplot summarizes the combined stability score for every PC × resolution combination tested. Longer bars indicate more reproducible clustering under bootstrap resampling. The highlighted bar is the combination selected for the final integration.
+This ranked barplot summarizes the combined stability score for every PC × resolution combination tested. Longer bars indicate more reproducible clustering under bootstrap resampling. Dashed lines are the cutoffs, and the colored bars are the combinations that are used for them.
 
 ')
 print(stab_mod$plots$combinedscore_bar)
@@ -56,7 +71,7 @@ print(stab_mod$plots$combinedscore_bar)
 cat('
 ### Stability score across the PC × resolution grid
 
-The same combined score is shown as a heatmap over the sweep grid (resolution on X, PC count on Y). Hotter colors indicate higher stability. An X marks the selected combination so neighboring PC/resolution choices can be compared visually.
+The same combined score is shown as a heatmap over the sweep grid (resolution on X, PC count on Y). Hotter colors indicate higher stability. The number in each tile is its number of clusters. The combinations that are used are framed, with their cutoff.
 
 ')
 print(stab_mod$plots$combinedscore_heatmap)
@@ -66,7 +81,7 @@ print(stab_mod$plots$combinedscore_heatmap)
 cat('
 ### Mean ARI versus mean per-cluster Jaccard
 
-Each point is one parameter combination. The X axis is mean Adjusted Rand Index (ARI) between bootstrap clusterings and the full-data reference clustering; the Y axis is the mean of per-cluster Jaccard overlaps. Points near the upper-right corner are both globally and per-cluster stable. The selected combination is drawn last in red so it remains visible when scores are tightly clustered; the top combinations by combined score are labeled.
+Each point is one parameter combination. The X axis is mean Adjusted Rand Index (ARI) between bootstrap clusterings and the full-data reference clustering; the Y axis is the mean of per-cluster Jaccard overlaps. Points near the upper-right corner are both globally and per-cluster stable. The combinations that are used are colored and labeled with their cutoff; the ones with the highest scores are labeled in grey.
 
 ')
 print(stab_mod$plots$ari_jaccard_scatter)
@@ -94,9 +109,9 @@ print(stab_mod$plots$nclust_ref)
 
 ```{r integration_stability_perclust, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$perclust_jaccard$width, fig.height=stab_dims$perclust_jaccard$height}
 cat('
-### Per-cluster Jaccard for the selected combination
+### Reproducibility of the main clusters
 
-For the selected parameter combination only, each tile is one reference cluster’s mean Jaccard overlap with its best-matching bootstrap cluster across replicates (values annotated on tiles; color scale fixed from 0 to 1). Values near 1 mean that cluster’s membership is highly reproducible; lower values flag less stable clusters even when the global ARI looks strong.
+For the main clusters, each tile is one cluster’s mean Jaccard overlap with its best-matching bootstrap cluster across replicates (values annotated on tiles; color scale fixed from 0 to 1). Values near 1 mean that cluster’s membership is highly reproducible; lower values flag less stable clusters even when the global ARI looks strong.
 
 ')
 print(stab_mod$plots$perclust_jaccard)

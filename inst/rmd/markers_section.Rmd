@@ -1,0 +1,11 @@
+<!-- Used by the report of subset_module(). Needs marker_heatmap (from .marker_average_heatmap()) and cluster_word. -->
+
+```{r cluster_markers, results='asis', fig.keep='all', message=FALSE, fig.width=int_fig$heatmap$width, fig.height=int_fig$heatmap$height}
+scDAPP:::.say('
+## Marker genes of the integrated clusters
+
+The top 5 markers of each integrated cluster, averaged over its cells. The full table is in `markergenes_subsetclusters/`.
+
+', cluster_word)
+print(marker_heatmap)
+```

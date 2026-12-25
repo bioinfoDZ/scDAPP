@@ -193,22 +193,26 @@ outdir/
 │   └── labeltransfer/
 └── multisample_integration/
     ├── data_objects/                       # Seurat-object_integrated.qs2, RISC-object_integrated.qs2, integration_meta.qs2
-    ├── cluster_stability/                  # perparam_meanscores.csv, plots/
+    ├── cluster_stability/                  # perparam_meanscores.csv, stability_cutoffs.csv, plots/, reference/
     ├── integration_summaryplots/
     ├── markergenes_intclusters/
     ├── celltype_marker_prediction/
     │   └── integrated/
     ├── labeltransfer/
-    ├── compositional_proportion_analysis/
+    ├── compositional_proportion_analysis/  # composition_results.csv
     │   └── Propellertest/{label}/
     ├── differentialexpression_crosscondition/   # all / significant / summary CSVs
-    │   └── plots/{label}.pdf
-    ├── pathwayanalysis_crosscondition/{label}/  # SummaryDotPlots.pdf, LeadingEdgeMeanHeatmaps.pdf, category/cluster tables
+    │   ├── plots/{label}.pdf
+    │   └── {label}/                            # separate tables per cluster
+    ├── pathwayanalysis_crosscondition/     # pathway_results.csv
+    │   └── {label}/                            # SummaryDotPlots.pdf, LeadingEdgeMeanHeatmaps.pdf, separate tables
     └── differential_abundance_Milo/{label}/     # da_results.csv, beeswarm, neighborhood graph, MA plot
 ```
 The file "scRNAseq_clustering_integration.html" contains a report summarizing all steps and results of the analysis. The folders contain information including plots, result table .csv files (which can be opened with Excel), and Seurat / RISC objects which can be used for downstream analysis.
 
 Object files are `.qs2` by default; `saving_algorithm = "RDS"` writes `.rds` instead.
+
+All results are in joined tables, each with every comparison and cluster. The separate tables repeat them in the files of v1.3.1, for scripts that were made for it. Most users may want to turn them off with `write_separate_tables = FALSE`. See [Joined and separate tables](Documentation/Usage.md#joined-and-separate-tables).
 
 
 

@@ -58,12 +58,13 @@
   }
   if (!is.null(cells)) {
     cells <- as.character(cells)
-    if (!any(cells %in% colnames(obj)) && "Barcode" %in% colnames(obj@meta.data)) {
-      barcodes <- as.character(obj$Barcode)
+    if (!any(cells %in% colnames(obj))) {
+      barcodes <- .supplied_barcodes(obj@meta.data)
       hit <- match(cells, barcodes)
       if (anyNA(hit)) {
         stop(
-          sum(is.na(hit)), " cells were not found in colnames or Barcode.",
+          sum(is.na(hit)), " of the cells are neither cell names nor barcodes of the object. Its cells have names such as ",
+          colnames(obj)[1], ".",
           call. = FALSE
         )
       }
@@ -156,7 +157,6 @@
   pcs
 }
 
-# Stability ids are cell names. Barcode can repeat across samples.
 .subset_obj_by_stability_ids <- function(obj, ids) {
   ids <- as.character(ids)
   missing <- setdiff(ids, colnames(obj))
@@ -329,7 +329,9 @@
     stability_workernum,
     outdir,
     verbose = TRUE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    stability_cutoffs = c(0.6, 0.75, 0.9),
+    stability_main_cutoff = 0.75
 ) {
   .check_stability_dependencies()
   saving_algorithm <- normalize_saving_algorithm(saving_algorithm)
@@ -463,38 +465,21 @@
       row.names = FALSE
     )
   }
-  best <- .pick_best_stability_params(fulloutlist$perparam_meanscores)
-  resolved_pcs <- if (.is_auto_integration_param(pcs_int)) {
-    best$pcs_int
-  } else {
-    as.integer(pcs_int)[1]
-  }
-  resolved_res <- if (.is_auto_integration_param(res_int)) {
-    best$res_int
-  } else {
-    as.numeric(res_int)[1]
-  }
-  selected_params_i <- fulloutlist$perparam_meanscores$params_i[
-    fulloutlist$perparam_meanscores$MAX == "*"
-  ][1]
-  # When one of pcs/res was fixed, the starred row is still the best joint score.
-  # Prefer the row that matches the resolved pair when it exists.
-  resolved_id <- paste0("PCs_1-", resolved_pcs, ".res_", resolved_res)
-  if (resolved_id %in% fulloutlist$perparam_meanscores$params_i) {
-    selected_params_i <- resolved_id
-  }
-  ref_file <- scdapp_object_path(file.path(globrefdir, selected_params_i), saving_algorithm)
-  if (!file.exists(ref_file)) {
-    stop("Missing reference clustering for ", selected_params_i, ".", call. = FALSE)
-  }
-  ref <- read_scdapp_object(ref_file, nthreads = 1L)
+  picks <- .stability_picks(
+    fulloutlist$perparam_meanscores, fulloutlist$perclust_jaccard_mean_acrossbootstraps, stability_cutoffs, stability_main_cutoff
+  )
+  fulloutlist$picks <- picks
+  .write_stability_picks(picks, outdir)
+  main <- .main_pick(picks)
+  ref <- read_scdapp_object(file.path(globrefdir, main$params_i), nthreads = 1L)
+  .save_stability_reference(rawoutsdir, outdir, paramfield, saving_algorithm)
 
   plot_dir <- file.path(outdir, "plots")
   fulloutlist$plots <- tryCatch(
     integration_stability_plots_module(
       stability = fulloutlist,
       outdir = plot_dir,
-      selected_params_i = selected_params_i,
+      picks = picks,
       save = TRUE
     ),
     error = function(e) {
@@ -506,9 +491,10 @@
 
   list(
     obj_pca = obj_pca,
-    pcs_int = resolved_pcs,
-    res_int = resolved_res,
-    selected_params_i = selected_params_i,
+    pcs_int = main$pcs_int,
+    res_int = main$res_int,
+    picks = picks,
+    selected_params_i = main$params_i,
     reference_labels = ref,
     stability = fulloutlist,
     stability_dir = outdir
@@ -571,16 +557,26 @@
 
 .subset_split_samples <- function(obj, sample_metadata) {
   codes <- as.character(sample_metadata$Code)
+  # In objects of earlier versions, the cells have other names
+  barcodes <- .supplied_barcodes(obj@meta.data)
+  cell_names <- paste0(obj$Code, "_", barcodes)
+  if (!identical(cell_names, colnames(obj))) {
+    message("The cells get the names of this version of scDAPP. For example, ", colnames(obj)[1], " is now ", cell_names[1], ".")
+    obj@meta.data[intersect(c("barcodes", .risc_cell_columns), colnames(obj@meta.data))] <- NULL
+  }
+  obj$Barcode <- cell_names
+  obj$RawBarcode <- barcodes
   sobjlist <- lapply(codes, function(code) {
     cells <- colnames(obj)[as.character(obj$Code) == code]
     if (length(cells) < 2L) return(NULL)
     sub <- obj[, cells, drop = FALSE]
     counts <- .subset_rna_counts(sub)
     md <- sub@meta.data
-    rownames(md) <- colnames(counts)
+    colnames(counts) <- rownames(md) <- md$Barcode
     Seurat::CreateSeuratObject(counts = counts, meta.data = md, assay = "RNA")
   })
   names(sobjlist) <- codes
+  cell_names <- stats::setNames(cell_names, colnames(obj))
   sobjlist <- sobjlist[!vapply(sobjlist, is.null, logical(1))]
   md <- sample_metadata[as.character(sample_metadata$Code) %in% names(sobjlist), , drop = FALSE]
   if (nrow(md) < 2L) {
@@ -589,7 +585,17 @@
       call. = FALSE
     )
   }
-  list(sobjlist = sobjlist, sample_metadata = md)
+  list(sobjlist = sobjlist, sample_metadata = md, cell_names = cell_names)
+}
+
+# The cell type scores of label transfer belong to the cells, so a new integration does not change them.
+# cell_names: the new names, named with the old ones.
+.keep_predictions <- function(obj, parent, cell_names) {
+  if (!"predictions" %in% Seurat::Assays(parent)) return(obj)
+  scores <- Seurat::GetAssayData(parent, assay = "predictions", layer = "data")
+  colnames(scores) <- unname(cell_names[colnames(scores)])
+  obj[["predictions"]] <- Seurat::CreateAssayObject(data = scores[, colnames(obj), drop = FALSE])
+  obj
 }
 
 .subset_reintegrate_pc_grid <- function(obj, pcs_int, sweep_maxPCs) {
@@ -622,11 +628,12 @@
   if (!nrow(pred)) return(NULL)
   md <- obj@meta.data
   cl <- as.character(md[[cluster_column]])
+  clusters <- if (is.factor(md[[cluster_column]])) levels(md[[cluster_column]]) else stringr::str_sort(unique(cl), numeric = TRUE)
   cells <- intersect(colnames(pred), rownames(md))
   if (!length(cells)) return(NULL)
   pred <- pred[, cells, drop = FALSE]
   cl <- cl[match(cells, rownames(md))]
-  clusters <- unique(cl)
+  clusters <- intersect(clusters, cl)
   means <- sapply(clusters, function(cv) {
     Matrix::rowMeans(pred[, cl == cv, drop = FALSE])
   })
@@ -667,15 +674,19 @@
 #' chi-square test otherwise. Differential expression uses \code{DE_test}.
 #' Pathway GSEA runs by default. Milo runs when pseudobulk mode is on. ORA runs
 #' only when \code{run_ora = TRUE}. If a \code{predictions} assay is present,
-#' label-transfer scores are summarized on the new clusters. An HTML report is
-#' written to \code{outdir} unless \code{render_html = FALSE}.
+#' label-transfer scores are summarized on the new clusters. The marker genes of
+#' the new clusters are written to \code{markergenes_subsetclusters/}. An HTML
+#' report is written to \code{outdir} unless \code{render_html = FALSE}.
 #'
 #' Reclustering follows the parent integration method. RISC, by default, keeps
 #' the existing \code{Integrated_RISC} assay and recomputes variable genes,
 #' scaling, and PCA on that assay. Harmony, CCA, RPCA, and SCT re-integrate the
 #' subset with \code{run_integration()}. \code{reintegrate = TRUE} re-integrates
 #' a RISC subset as well. \code{pcs_int} or \code{res_int = "auto"} selects the
-#' PC count and Louvain resolution by bootstrap.
+#' PC count and Louvain resolution by bootstrap, as in the main pipeline: the
+#' comparisons use the clusters of \code{stability_main_cutoff}, and those of the
+#' other \code{stability_cutoffs} are more columns of the object. To compare
+#' conditions in them, pass their column to \code{comparative_module()}.
 #'
 #' @param sobjint Integrated Seurat object.
 #' @param sample_metadata Sample table. \code{Code} and \code{Condition} are
@@ -684,9 +695,9 @@
 #' @param comps Comparison table. See \code{preflight_comparisons()}.
 #' @param outdir Output directory for the subset run and HTML report.
 #' @param clusters Cluster ids to keep, matched to \code{cluster_column}.
-#' @param cells Cell names or \code{Barcode} values to keep. A \code{Barcode} found
-#'   in more than one cell is an error; pass cell names instead. Do not pass with
-#'   \code{clusters}.
+#' @param cells Cell names to keep, from \code{colnames(sobjint)}. The supplied
+#'   barcodes (\code{RawBarcode}) also work, unless one of them is in several
+#'   samples. Do not pass with \code{clusters}.
 #' @param cluster_column Metadata column used to interpret \code{clusters}.
 #'   Default \code{"seurat_clusters"}.
 #' @param sample_column Sample id column on the object. Default \code{"Code"}.
@@ -722,6 +733,10 @@
 #' @param stability_sweep_maxPCs PC grid for auto selection.
 #' @param stability_sweep_res Resolution grid for auto selection.
 #' @param stability_propcells.perrep Cell fraction per bootstrap replicate.
+#' @param stability_cutoffs,stability_main_cutoff Stability scores between 0 and 1.
+#'   For each, the setting with the most clusters that reaches it is used. See
+#'   \code{auto_integration_cluster_params()}. \code{stability_cutoffs = NULL} uses
+#'   the setting with the highest score.
 #' @param workernum Workers for integration, DE, and pathways.
 #' @param stability_workernum Workers across bootstrap replicates. \code{NULL} uses \code{workernum}.
 #' @param render_html Write \code{subset_module_report.html} in \code{outdir}. It has the
@@ -729,8 +744,13 @@
 #'   report cannot be made, a warning is given and the results are still returned.
 #' @param verbose Print progress.
 #' @param saving_algorithm \code{"qs2"} or \code{"rds"}.
+#' @param write_separate_tables Also write the results in separate files, one per
+#'   comparison and subset cluster, with the file names and columns of scDAPP
+#'   v1.3.1. See \code{comparative_module()}. Most users can set this to
+#'   \code{FALSE}.
 #' @return List with the subset object, new cluster column, stability results,
-#'   and comparative module results.
+#'   marker genes, and comparative module results. \code{stability_cutoffs} has the
+#'   cluster column of each cutoff.
 #' @export
 subset_module <- function(
     sobjint,
@@ -765,9 +785,13 @@ subset_module <- function(
     crossconditionDE_lfc_thres = NULL,
     crossconditionDE_min.pct = NULL,
     crossconditionDE_min.cells = 10L,
-    pathway_padj_thres = 0.1
+    pathway_padj_thres = 0.1,
+    stability_cutoffs = c(0.6, 0.75, 0.9),
+    stability_main_cutoff = 0.75,
+    write_separate_tables = TRUE
 ) {
   .start_warning_log()
+  .check_stability_cutoffs(stability_cutoffs, stability_main_cutoff)
   if (missing(sobjint)) stop("Provide an integrated Seurat object.", call. = FALSE)
   if (missing(outdir) || !nzchar(as.character(outdir)[1])) {
     stop("Provide outdir.", call. = FALSE)
@@ -824,11 +848,13 @@ subset_module <- function(
   stability <- NULL
   stability_dir <- NULL
   selected_params_i <- NULL
+  picks <- NULL
   pcs_use <- pcs_int
   res_use <- res_int
   auto <- .integration_param_needs_auto(pcs_int, res_int)
 
   if (!reintegrate) {
+    obj <- .forget_stability_cutoffs(obj)
     if (auto) {
       stability_dir <- file.path(outdir, "cluster_stability")
       swept <- .subset_reembed_stability_sweep(
@@ -842,7 +868,9 @@ subset_module <- function(
         stability_workernum = stability_workernum,
         outdir = stability_dir,
         verbose = verbose,
-        saving_algorithm = saving_algorithm
+        saving_algorithm = saving_algorithm,
+        stability_cutoffs = stability_cutoffs,
+        stability_main_cutoff = stability_main_cutoff
       )
       pcs_use <- swept$pcs_int
       res_use <- swept$res_int
@@ -857,6 +885,13 @@ subset_module <- function(
         reference_labels = swept$reference_labels,
         pca_ready = TRUE
       )
+      # Every number of PCs is the first PCs of one PCA here
+      added <- .add_stability_clusters(
+        obj, swept$picks, list(cluster_column_prefix = "RISC_subset", cluster_reduction = "pca", umap_reduction = "umap", engine = "Seurat"),
+        stability_dir, saving_algorithm, one_embedding = TRUE
+      )
+      obj <- added$obj
+      picks <- added$picks
     } else {
       pcs_use <- .subset_cap_pc_values(as.integer(pcs_int)[1], .subset_pc_cap(ncol(obj)))[1]
       res_use <- as.numeric(res_int)[1]
@@ -906,9 +941,11 @@ subset_module <- function(
       stability_sweep_res = stability_sweep_res,
       stability_propcells.perrep = stability_propcells.perrep,
       pipeline_outdir = outdir,
-      saving_algorithm = saving_algorithm
+      saving_algorithm = saving_algorithm,
+      stability_cutoffs = stability_cutoffs,
+      stability_main_cutoff = stability_main_cutoff
     )
-    obj <- int_res$sobjint
+    obj <- .keep_predictions(int_res$sobjint, obj, split$cell_names)
     # Same colors as the object this subset came from
     obj@misc$scDAPP_colors <- .metadata_colors(sample_metadata, sobjint@misc$scDAPP_colors)
     cfg <- int_res$config
@@ -916,11 +953,8 @@ subset_module <- function(
     pcs_use <- cfg$pcs_int
     res_use <- cfg$res_int
     stability <- int_res$stability
-    selected_params_i <- if (!is.null(int_res$auto_selection)) {
-      int_res$auto_selection$selected_params_i
-    } else {
-      NULL
-    }
+    selected_params_i <- int_res$auto_selection$selected_params_i
+    picks <- int_res$auto_selection$picks
   }
 
   obj <- .subset_record_misc(obj, list(
@@ -941,6 +975,19 @@ subset_module <- function(
     saving_algorithm = saving_algorithm,
     nthreads = workernum
   )
+
+  if (verbose) message("Cluster markers")
+  Seurat::DefaultAssay(obj) <- cfg$plot_assay
+  marker_file <- file.path(outdir, "markergenes_subsetclusters", "markers")
+  # SCT was fitted per sample. Its counts must be brought to one depth first.
+  by_depth <- if (inherits(obj[[cfg$plot_assay]], "SCTAssay") && length(levels(obj[[cfg$plot_assay]])) > 1L) {
+    Seurat::PrepSCTFindMarkers(obj, assay = cfg$plot_assay, verbose = FALSE)
+  } else {
+    obj
+  }
+  markers <- .cluster_markers(by_depth, cluster_col, paste0(marker_file, "-npc", pcs_use, "-res", res_use, ".csv"))
+  other_markers <- if (!is.null(picks)) .other_pick_markers(by_depth, picks, marker_file)
+  rm(by_depth)
 
   label_transfer <- .subset_label_transfer_summary(obj, cluster_col)
   if (!is.null(label_transfer)) {
@@ -969,7 +1016,8 @@ subset_module <- function(
     milo_d = as.integer(pcs_use)[1],
     workernum = workernum,
     verbose = verbose,
-    saving_algorithm = saving_algorithm
+    saving_algorithm = saving_algorithm,
+    write_separate_tables = write_separate_tables
   )
   composition <- comparative$composition
   de_results <- comparative$de_results
@@ -990,6 +1038,11 @@ subset_module <- function(
         res_int = res_use,
         cluster_column = cluster_col,
         stability_ran = !is.null(stability),
+        marker_heatmap = .marker_average_heatmap(obj, markers, cluster_col, cfg$plot_assay),
+        other_cutoffs = if (!is.null(picks)) {
+          .other_pick_plots(obj, picks, stability$perclust_jaccard_mean_acrossbootstraps, other_markers, cfg$plot_assay)
+        },
+        object_file = scdapp_object_path(file.path(obj_dir, "subset_object"), saving_algorithm),
         label_transfer_plots = if (!is.null(label_transfer) && has_calls) .label_transfer_plots(obj, label_transfer$summary, title = "Subset")
       ),
       .module_report_data(
@@ -998,7 +1051,7 @@ subset_module <- function(
         DE_test = DE_test, results = comparative, outdir = outdir, cluster_word = "subset cluster", cutoffs = cutoffs
       ),
       if (!is.null(stability)) .module_stability_data(
-        stability_dir, selected_params_i, method, pcs_use, res_use, stability_numreps, stability_propcells.perrep,
+        stability_dir, picks, method, pcs_use, res_use, stability_numreps, stability_propcells.perrep,
         pcs_auto = .is_auto_integration_param(pcs_int), res_auto = .is_auto_integration_param(res_int),
         risc_reference = if (reintegrate) int_res$selected_risc_reference,
         note = if (reintegrate) "" else paste0(
@@ -1020,6 +1073,8 @@ subset_module <- function(
     stability = stability,
     stability_dir = stability_dir,
     selected_params_i = selected_params_i,
+    stability_cutoffs = picks,
+    markers = markers,
     composition = composition,
     de_results = de_results,
     pathways = pathways,

@@ -16,7 +16,9 @@ cluster_stability_sweep(
   remove_rawouts = TRUE,
   verbose = TRUE,
   downsize_seurat = TRUE,
-  saving_algorithm = "qs2"
+  saving_algorithm = "qs2",
+  stability_cutoffs = c(0.6, 0.75, 0.9),
+  stability_main_cutoff = 0.75
 )
 }
 \arguments{
@@ -44,9 +46,12 @@ successful run (CSVs and plots retained). Failed runs keep \code{RawOuts} for re
 \item{verbose}{Logical.}
 
 \item{downsize_seurat}{For Seurat backends, strip to counts assay before sweep.}
+
+\item{stability_cutoffs, stability_main_cutoff}{See \code{auto_integration_cluster_params()}.}
 }
 \value{
-List with stability tables (see \code{perparam_meanscores}) and optional
+List with stability tables (see \code{perparam_meanscores}), \code{picks}
+(the combination used for each cutoff), and optional
 \code{plots} from \code{integration_stability_plots_module()}.
 }
 \description{

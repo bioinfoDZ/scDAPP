@@ -4,7 +4,7 @@
 \alias{.plot_stability_nclust_ref}
 \title{Bar chart of reference cluster counts per params_i (full-data integration).}
 \usage{
-.plot_stability_nclust_ref(perparam, selected_params_i)
+.plot_stability_nclust_ref(perparam, marks)
 }
 \description{
 Bar chart of reference cluster counts per params_i (full-data integration).

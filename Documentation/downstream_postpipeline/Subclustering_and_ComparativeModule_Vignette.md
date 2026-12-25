@@ -26,6 +26,8 @@ The object needs `Code` and `Condition`. If your columns have other names, pass 
 
 `Pseudobulk_mode = TRUE` uses propeller, pseudobulk DE (EdgeR-LRT unless you set `DE_test`), and Milo. `FALSE` uses a chi-square composition test and Wilcoxon, and skips Milo. GSEA runs by default. ORA stays off unless `run_ora = TRUE`. The cutoffs for DEGs and pathways are `crossconditionDE_padj_thres`, `crossconditionDE_lfc_thres`, `crossconditionDE_min.pct` and `pathway_padj_thres`, with the same defaults as the pipeline. In pseudobulk mode, a sample is used in a group of cells if it has at least `crossconditionDE_min.cells` of them there (default 10). Both wrappers use these arguments the same way.
 
+Results are written to joined tables with all comparisons and groups of cells. With `write_separate_tables = TRUE` (default), they are also written to separate files with the names and columns of v1.3.1. Most users may want to turn this off. See [Joined and separate tables](../Usage.md#joined-and-separate-tables).
+
 ## Cell types without reclustering
 
 To compare called cell types on the clusters you already have, add a metadata column and pass it as `grouping_variable` to `comparative_module()`. This does not recluster.
@@ -49,6 +51,26 @@ cmp <- scDAPP::comparative_module(
 cmp$de_results
 cmp$composition
 ```
+
+### Clusters of another stability cutoff
+
+If `pcs_int` or `res_int` was `"auto"` in the pipeline, the object also has the clusters of the other `stability_cutoffs`. The report shows them in the section "Clusters at other stability cutoffs". The pipeline compares conditions only in the main clusters. To compare them in the others, pass their column:
+
+```r
+sobjint@misc$scDAPP$stability_cutoffs   # the column, PCs and resolution of each cutoff
+
+cmp <- scDAPP::comparative_module(
+  sobjint = sobjint,
+  sample_metadata = sample_metadata,
+  comps = comps,
+  outdir = "comparisons_cutoff_0.6",
+  grouping_variable = "RISC_Louvain_npc15_res0.9"   # as in that table
+)
+```
+
+Milo and the UMAPs of the report then use the embedding that these clusters were made from.
+
+### Details
 
 Cells without a value in that column are left out, and a warning says how many. Milo uses the number of PCs that the clusters of the object were made with. The pipeline records it in the object, and in older objects it is read from the name of the cluster column, such as `RISC_Louvain_npc30_res0.5`. Set `pcs_int` to use another number.
 
@@ -90,7 +112,7 @@ sub$sobj
 sub$cluster_column
 ```
 
-`clusters` is matched against `cluster_column`. Pass `cells` instead when you already have a vector of cell names. Do not pass both.
+`clusters` is matched against `cluster_column`. Pass `cells` instead when you already have a vector of cell names. These are the names in the integrated object, such as `Control1_AAACCTGAGCAGCGTA-1`. Do not pass both.
 
 ### How the subset is reclustered
 
@@ -98,7 +120,7 @@ The parent method is read from `sobjint@misc$scDAPP$integration_method`. You can
 
 **RISC.** The default keeps the parent `Integrated_RISC` assay. Variable genes, scaling, and PCA are computed on that assay, then neighbors and Louvain use the new PCA. This does not call RISC again. The new metadata column is `RISC_subset_npc{pcs}_res{res}`.
 
-`pcs_int` or `res_int = "auto"` selects those values with the same bootstrap used by the pipeline: subsample cells, refit PCA, cluster, and score ARI and Jaccard. Each replicate refits that PCA. It does not re-integrate. `stability_numreps` is the number of replicates (default 50). The sweep is saved under `outdir/cluster_stability/`.
+`pcs_int` or `res_int = "auto"` selects those values with the same bootstrap used by the pipeline: subsample cells, refit PCA, cluster, and score ARI and Jaccard. Each replicate refits that PCA. It does not re-integrate. `stability_numreps` is the number of replicates (default 50). `stability_cutoffs` and `stability_main_cutoff` work as in the pipeline: the comparisons use the clusters of the main cutoff, and those of the other cutoffs are more columns of `sub$sobj`, listed in `sub$stability_cutoffs`. The sweep is saved under `outdir/cluster_stability/`.
 
 Pass `reintegrate = TRUE` to split the subset back into samples and run RISC again instead of re-embedding.
 
@@ -111,15 +133,16 @@ Files go in `outdir`, using the same folder names as `multisample_integration/` 
 - `subset_module_report.html`
 - `data_objects/subset_object.qs2` (`saving_algorithm = "RDS"` writes `.rds`)
 - `cluster_stability/` when PC or resolution is `"auto"`
+- `markergenes_subsetclusters/`, the marker genes of the new clusters
 - `compositional_proportion_analysis/`
 - `differentialexpression_crosscondition/`, with the figures of each comparison in `plots/` when the report is made
 - `pathwayanalysis_crosscondition/`
 - `differential_abundance_Milo/` when Milo runs
 - `overrepresentation_pathway_analysis/` when `run_ora = TRUE`
 
-The report again has the sections of the main pipeline report. It adds the stability sweep when PC or resolution is `"auto"`, and the label transfer section when the object has a `predictions` assay. Marker genes of the new clusters are not computed.
+The report again has the sections of the main pipeline report. It adds the marker genes of the new clusters, the stability sweep and the clusters of the other cutoffs when PC or resolution is `"auto"`, and the label transfer section when the object has a `predictions` assay.
 
-The return value also holds the subset object, the new cluster column, and the module results (`sub$de_results`, `sub$composition`, `sub$pathways`, `sub$milo`).
+The return value also holds the subset object, the new cluster column, the marker genes (`sub$markers`), and the module results (`sub$de_results`, `sub$composition`, `sub$pathways`, `sub$milo`).
 
 ## Earlier guide
 

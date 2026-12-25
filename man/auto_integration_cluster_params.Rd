@@ -24,7 +24,9 @@ auto_integration_cluster_params(
   RISC_louvain_neighbors = 10L,
   input_seurat_obj = FALSE,
   verbose = TRUE,
-  saving_algorithm = "qs2"
+  saving_algorithm = "qs2",
+  stability_cutoffs = c(0.6, 0.75, 0.9),
+  stability_main_cutoff = 0.75
 )
 }
 \arguments{
@@ -66,11 +68,24 @@ auto_integration_cluster_params(
 \item{input_seurat_obj}{If \code{TRUE}, use \code{matlist_path}/\code{tmpobjdir} not \code{datadir}.}
 
 \item{verbose}{Logical.}
+
+\item{stability_cutoffs}{Scores between 0 and 1, default \code{c(0.6, 0.75, 0.9)}.
+\code{NULL} takes the combination with the highest score.}
+
+\item{stability_main_cutoff}{The one of \code{stability_cutoffs} whose
+combination is returned as \code{pcs_int} and \code{res_int}. Default 0.75.}
 }
 \value{
-List with \code{pcs_int}, \code{res_int}, \code{stability}, \code{sweep_dir},
+List with \code{pcs_int}, \code{res_int}, \code{picks} (one row per
+cutoff), \code{stability}, \code{sweep_dir},
 and for RISC \code{selected_risc_reference} plus \code{risc_reference_selection}.
 }
 \description{
-Select integration PCs and resolution via cluster stability
+Each combination of PCs and resolution gets a score: the mean of its ARI and
+of its per-cluster Jaccard overlap over the bootstraps. The highest score
+nearly always belongs to a few large clusters. So for each of
+\code{stability_cutoffs}, the combination with the most clusters is taken among
+those that reach the cutoff. Only clusters with a mean Jaccard overlap of at
+least 0.6 are counted, and with equal numbers the higher score wins. If no
+combination reaches a cutoff, the best one is used for it.
 }

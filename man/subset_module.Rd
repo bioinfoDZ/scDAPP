@@ -37,7 +37,10 @@ subset_module(
   crossconditionDE_lfc_thres = NULL,
   crossconditionDE_min.pct = NULL,
   crossconditionDE_min.cells = 10L,
-  pathway_padj_thres = 0.1
+  pathway_padj_thres = 0.1,
+  stability_cutoffs = c(0.6, 0.75, 0.9),
+  stability_main_cutoff = 0.75,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -53,9 +56,9 @@ are copied onto those names.}
 
 \item{clusters}{Cluster ids to keep, matched to \code{cluster_column}.}
 
-\item{cells}{Cell names or \code{Barcode} values to keep. A \code{Barcode} found
-in more than one cell is an error; pass cell names instead. Do not pass with
-\code{clusters}.}
+\item{cells}{Cell names to keep, from \code{colnames(sobjint)}. The supplied
+barcodes (\code{RawBarcode}) also work, unless one of them is in several
+samples. Do not pass with \code{clusters}.}
 
 \item{cluster_column}{Metadata column used to interpret \code{clusters}.
 Default \code{"seurat_clusters"}.}
@@ -123,10 +126,21 @@ DEGs. \code{NULL} uses \code{crosscondition_de_threshold_defaults()}.}
 cluster if it has at least this many of its cells. Default 10.}
 
 \item{pathway_padj_thres}{Adjusted P value cutoff for GSEA and ORA. Default 0.1.}
+
+\item{stability_cutoffs, stability_main_cutoff}{Stability scores between 0 and 1.
+For each, the setting with the most clusters that reaches it is used. See
+\code{auto_integration_cluster_params()}. \code{stability_cutoffs = NULL} uses
+the setting with the highest score.}
+
+\item{write_separate_tables}{Also write the results in separate files, one per
+comparison and subset cluster, with the file names and columns of scDAPP
+v1.3.1. See \code{comparative_module()}. Most users can set this to
+\code{FALSE}.}
 }
 \value{
 List with the subset object, new cluster column, stability results,
-and comparative module results.
+marker genes, and comparative module results. \code{stability_cutoffs} has the
+cluster column of each cutoff.
 }
 \description{
 Keep selected clusters or cells from an integrated Seurat object, recluster
@@ -135,8 +149,9 @@ Composition uses propeller when \code{Pseudobulk_mode} is \code{TRUE} and a
 chi-square test otherwise. Differential expression uses \code{DE_test}.
 Pathway GSEA runs by default. Milo runs when pseudobulk mode is on. ORA runs
 only when \code{run_ora = TRUE}. If a \code{predictions} assay is present,
-label-transfer scores are summarized on the new clusters. An HTML report is
-written to \code{outdir} unless \code{render_html = FALSE}.
+label-transfer scores are summarized on the new clusters. The marker genes of
+the new clusters are written to \code{markergenes_subsetclusters/}. An HTML
+report is written to \code{outdir} unless \code{render_html = FALSE}.
 }
 \details{
 Reclustering follows the parent integration method. RISC, by default, keeps
@@ -144,5 +159,8 @@ the existing \code{Integrated_RISC} assay and recomputes variable genes,
 scaling, and PCA on that assay. Harmony, CCA, RPCA, and SCT re-integrate the
 subset with \code{run_integration()}. \code{reintegrate = TRUE} re-integrates
 a RISC subset as well. \code{pcs_int} or \code{res_int = "auto"} selects the
-PC count and Louvain resolution by bootstrap.
+PC count and Louvain resolution by bootstrap, as in the main pipeline: the
+comparisons use the clusters of \code{stability_main_cutoff}, and those of the
+other \code{stability_cutoffs} are more columns of the object. To compare
+conditions in them, pass their column to \code{comparative_module()}.
 }

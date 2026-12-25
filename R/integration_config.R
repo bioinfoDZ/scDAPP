@@ -235,7 +235,7 @@ resolve_integration_config <- function(
     pcs_int = as.integer(config$pcs_int)[1],
     res_int = as.numeric(config$res_int)[1]
   )
-  prev[c(names(now), "subset_module")] <- NULL
+  prev[c(names(now), "subset_module", "stability_cutoffs")] <- NULL
   sobjint@misc$scDAPP <- c(prev, now)
   sobjint
 }
@@ -341,8 +341,15 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   matlist <- lapply(sample_metadata$Code, function(code) {
     md <- mdlist[[code]]
     samp <- sample_metadata[sample_metadata$Code == code, "Sample", drop = TRUE]
-    mat0 <- .read_h5_counts(.sample_input_files(datadir, samp, FALSE))
-    mat0[, match(rownames(md), colnames(mat0)), drop = FALSE]
+    file <- .sample_input_files(datadir, samp, FALSE)
+    mat0 <- .read_h5_counts(file)
+    at <- match(md$RawBarcode, colnames(mat0))
+    if (anyNA(at)) {
+      stop(file, " does not have ", sum(is.na(at)), " of the ", length(at), " cells of sample ", code, ".", call. = FALSE)
+    }
+    mat0 <- mat0[, at, drop = FALSE]
+    colnames(mat0) <- rownames(md)
+    mat0
   })
   names(matlist) <- sample_metadata$Code
   .intersect_matlist_genes(matlist)
@@ -399,54 +406,6 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   )
 }
 
-# Columns that scDAPP or RISC write themselves. Input columns with these names are kept as input_<name>.
-.reserved_cell_columns <- c("Barcode", "scBarcode", "barcodes", "Set", "UMI", "nGene", "mito", "sizefactor", "Cluster")
-
-# Add Code, Sample, Condition and Barcode to the cells of one sample. sample_row: its row of sample_metadata.
-.annotate_sobj_for_integration <- function(sobj, sample_row) {
-  code <- as.character(sample_row$Code)
-  md <- sobj@meta.data
-  clash <- intersect(.reserved_cell_columns, colnames(md))
-  if (length(clash)) {
-    message(
-      "In sample ", code, ", these metadata columns are kept with input_ in front, because the integration writes ",
-      "columns with the same names: ", paste(clash, collapse = ", ")
-    )
-    at <- colnames(md) %in% clash
-    colnames(md)[at] <- paste0("input_", colnames(md)[at])
-  }
-  md$orig.ident <- code
-  md$Code <- code
-  md$Sample <- sample_row$Sample
-  md$Condition <- sample_row$Condition
-  sobj@meta.data <- cbind(Barcode = rownames(md), md)
-  sobj
-}
-
-#' Original per-sample cell ids.
-#'
-#' RISC stores these in \code{scBarcode}. Seurat \code{merge()} leaves them in
-#' \code{Barcode} and renames colliding cell names (\code{AAAC..._1}).
-#' @keywords internal
-.original_cell_ids <- function(md) {
-  if ("scBarcode" %in% colnames(md)) {
-    return(as.character(md[["scBarcode"]]))
-  }
-  if ("Barcode" %in% colnames(md)) {
-    return(as.character(md[["Barcode"]]))
-  }
-  rownames(md)
-}
-
-#' Per-sample query ids, before integration renamed cells.
-#' @keywords internal
-.sample_query_ids <- function(md) {
-  if ("Barcode" %in% colnames(md)) {
-    return(as.character(md[["Barcode"]]))
-  }
-  rownames(md)
-}
-
 .barcode_sample_label <- function(sample_code) {
   if (is.null(sample_code) || !nzchar(as.character(sample_code)[1])) {
     return("")
@@ -454,77 +413,24 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   paste0(" (sample ", as.character(sample_code)[1], ")")
 }
 
-#' Integrated metadata rows in per-sample cell order.
+#' Integrated metadata rows in the cell order of one sample.
 #'
-#' Matches each per-sample \code{Barcode} to integrated \code{scBarcode} when
-#' that column exists, otherwise to \code{Barcode}. Row names of the result are
-#' the integrated cell names. Stops when a hit is missing or duplicated.
+#' The cells have the same names in both. Stops when a cell is missing.
 #'
-#' @param int_md Integrated metadata already restricted to one sample.
+#' @param int_md Integrated metadata.
 #' @param sample_md Per-sample metadata in object cell order.
 #' @param sample_code Optional sample id used in error messages.
 #' @keywords internal
 .align_integrated_metadata_to_sample <- function(int_md, sample_md, sample_code = NULL) {
-  where <- .barcode_sample_label(sample_code)
-  query <- .sample_query_ids(sample_md)
-  keys <- .original_cell_ids(int_md)
-  if (length(query) != nrow(sample_md)) {
-    stop("Per-sample cell ids do not match the metadata rows", where, ".", call. = FALSE)
-  }
-  if (anyDuplicated(keys)) {
-    stop(
-      "Integrated metadata has duplicate original cell ids",
-      where,
-      ".",
-      call. = FALSE
-    )
-  }
-  hit <- match(query, keys)
+  hit <- match(rownames(sample_md), rownames(int_md))
   if (anyNA(hit)) {
     stop(
-      "Integrated metadata is missing ",
-      sum(is.na(hit)),
-      " of ",
-      length(query),
-      " per-sample cells",
-      where,
-      ".",
-      call. = FALSE
-    )
-  }
-  if (anyDuplicated(hit)) {
-    stop(
-      "Per-sample cell ids match the same integrated cell more than once",
-      where,
-      ".",
+      "Integrated metadata is missing ", sum(is.na(hit)), " of ", length(hit), " per-sample cells",
+      .barcode_sample_label(sample_code), ".",
       call. = FALSE
     )
   }
   int_md[hit, , drop = FALSE]
-}
-
-#' Set prediction-assay column names to integrated cell names.
-#' @keywords internal
-.label_prediction_matrix <- function(predictionmat, integrated_cells, sample_code = NULL) {
-  where <- .barcode_sample_label(sample_code)
-  integrated_cells <- as.character(integrated_cells)
-  if (ncol(predictionmat) != length(integrated_cells)) {
-    stop(
-      "Prediction assay has ",
-      ncol(predictionmat),
-      " columns and ",
-      length(integrated_cells),
-      " integrated cells",
-      where,
-      ".",
-      call. = FALSE
-    )
-  }
-  if (anyDuplicated(integrated_cells)) {
-    stop("Integrated cell names are not unique", where, ".", call. = FALSE)
-  }
-  colnames(predictionmat) <- integrated_cells
-  predictionmat
 }
 
 #' Column-bind per-sample prediction assays in integrated cell order.
@@ -572,10 +478,10 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   predmat[, idx, drop = FALSE]
 }
 
-#' Place each sample's count matrix onto integrated cell names.
+#' The counts of all samples in the cell order of the integrated object.
 #'
-#' Matches original ids (\code{scBarcode}, else \code{Barcode}) within
-#' \code{Code}. A shared 10x barcode is not looked up in the concatenated matrix.
+#' The cells have the same names in both. Stops when a cell is missing.
+#' @param matlist Counts per sample, named with the Codes.
 #' @keywords internal
 .align_concat_matlist_to_object <- function(matlist, sobjint) {
   if (!length(matlist)) {
@@ -585,77 +491,34 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   if (!length(genes)) {
     stop("concat matrix has no genes expressed in enough cells.", call. = FALSE)
   }
-
-  md <- sobjint@meta.data
-  if (!"Code" %in% colnames(md)) {
-    stop(
-      "Integrated object is missing Code; cannot align concat counts by sample.",
-      call. = FALSE
-    )
+  if (!"Code" %in% colnames(sobjint@meta.data)) {
+    stop("Integrated object is missing Code; cannot align concat counts by sample.", call. = FALSE)
   }
-  integrated_cells <- colnames(sobjint)
-  if (anyDuplicated(integrated_cells)) {
-    stop("Integrated cell names are not unique.", call. = FALSE)
-  }
-  orig <- .original_cell_ids(md)
-  if (length(orig) != length(integrated_cells)) {
-    stop("Original cell ids do not match integrated cells.", call. = FALSE)
-  }
-  codes <- as.character(md[["Code"]])
+  codes <- as.character(sobjint@meta.data[["Code"]])
   if (anyNA(codes) || any(!nzchar(codes))) {
     stop("Integrated object has cells with no Code.", call. = FALSE)
   }
 
   pieces <- lapply(unique(codes), function(code) {
-    cells <- which(codes == code)
     mat <- matlist[[code]]
     if (is.null(mat)) {
       stop("concat matrix is missing sample ", code, ".", call. = FALSE)
     }
-    gene_hit <- match(genes, rownames(mat))
-    if (anyNA(gene_hit)) {
-      stop(
-        "concat matrix is missing ",
-        sum(is.na(gene_hit)),
-        " genes for sample ",
-        code,
-        ".",
-        call. = FALSE
-      )
-    }
-    mat <- mat[gene_hit, , drop = FALSE]
-    keys <- colnames(mat)
-    if (anyDuplicated(keys)) {
+    if (anyDuplicated(colnames(mat))) {
       stop("concat matrix has duplicate cell names in sample ", code, ".", call. = FALSE)
     }
-    query <- orig[cells]
-    if (anyDuplicated(query)) {
+    cells <- colnames(sobjint)[codes == code]
+    missing <- setdiff(cells, colnames(mat))
+    if (length(missing)) {
       stop(
-        "Integrated metadata has duplicate original cell ids (sample ",
-        code,
-        ").",
+        "concat matrix missing ", length(missing), " of ", length(cells), " cells in sample ", code,
+        ", such as ", missing[1], ".",
         call. = FALSE
       )
     }
-    hit <- match(query, keys)
-    if (anyNA(hit)) {
-      stop(
-        "concat matrix missing ",
-        sum(is.na(hit)),
-        " of ",
-        length(cells),
-        " cells in sample ",
-        code,
-        ". Check Barcode metadata alignment.",
-        call. = FALSE
-      )
-    }
-    mat <- mat[, hit, drop = FALSE]
-    colnames(mat) <- integrated_cells[cells]
-    mat
+    mat[genes, cells, drop = FALSE]
   })
-  bigmat <- do.call(cbind, pieces)
-  bigmat[, integrated_cells, drop = FALSE]
+  do.call(cbind, pieces)[, colnames(sobjint), drop = FALSE]
 }
 
 #' Attach joined raw RNA counts assay to integrated object for pseudobulk DE.
@@ -693,8 +556,8 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   sobjint <- Seurat::SetIdent(sobjint, value = sobjint@meta.data[[int_clust_lab]])
   sobjint$seurat_clusters <- sobjint@meta.data[[int_clust_lab]]
   Seurat::DefaultAssay(sobjint) <- config$default_assay
-  sobjint <- .attach_integration_misc(sobjint, config)
-  sobjint
+  sobjint@meta.data <- .first_columns_first(sobjint@meta.data)   # merging puts orig.ident first
+  .attach_integration_misc(sobjint, config)
 }
 
 #' Load Code.rds objects from pipeline tmpobjdir for Seurat merge integration.

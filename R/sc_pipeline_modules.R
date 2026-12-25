@@ -37,7 +37,32 @@
   if (!startsWith(f, "~")) f <- paste("~", f)
   f <- as.formula(f)
   .check_formula_functions(f)
+  .check_random_effects(f, .formula_chr(f))
   f
+}
+
+# (1|column) is the only random effect that the tests, propeller and Milo can use. Any other term with a bar
+# would be read as an ordinary one, and stop later with a message about something else.
+.check_random_effects <- function(x, formula, in_parentheses = FALSE) {
+  if (!is.call(x)) return(invisible(TRUE))
+  if (!identical(x[[1]], as.name("|"))) {
+    for (part in as.list(x)[-1]) .check_random_effects(part, formula, identical(x[[1]], as.name("(")))
+    return(invisible(TRUE))
+  }
+  text <- function(part) paste(deparse(part), collapse = " ")
+  group <- all.vars(x[[3]])
+  use <- paste0("(1|", if (length(group)) group[length(group)] else "Patient", ")")
+  problem <- if (!in_parentheses) {
+    paste0("A random effect needs parentheses: ", use, ".")
+  } else if (!identical(x[[2]], 1)) {
+    paste0("(", text(x), ") is a random slope, which is not supported. Use ", use, ". It gives each ", group[length(group)], " its own baseline.")
+  } else if (!is.name(x[[3]])) {
+    paste0("(", text(x), ") uses more than one column, which is not supported. Use ", use, ", and add the other column as an ordinary term if it matters.")
+  } else if (!grepl("^[A-Za-z.][A-Za-z0-9_.]*$", as.character(x[[3]]))) {
+    paste0("The column in (", text(x), ") can only have letters, digits, '.' and '_' in its name. Rename it in sample_metadata.")
+  }
+  if (!is.null(problem)) stop("The formula '", formula, "' cannot be used. ", problem, call. = FALSE)
+  invisible(TRUE)
 }
 
 # Character form of a formula for regex parsing of (1|var) terms.
@@ -1090,6 +1115,7 @@ plot_crosscondition_design_heatmaps <- function(de_table,
 #' @param workernum integer; parallel workers for Dream (\code{BiocParallel}); default 1.
 #' @param crossconditionDE_min.cells integer, for pseudobulk only; a sample is used in a cluster if it has at
 #'   least this many cells there. Default 10. With 1, every sample with cells is used.
+#' @param write_separate_tables T/F, default \code{TRUE}: also write one table per comparison and cluster (\code{<label>/<cluster>.csv}) and the numbers of DEGs per comparison (\code{<label>_numDEGs_summary.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.
 #'
 #' @return A single harmonized data.frame with one row per gene x cluster x comparison. Metadata
 #'   columns: \code{label}, \code{formula}, \code{c0}, \code{c1}, \code{contrast},
@@ -1132,7 +1158,8 @@ de_across_conditions_module <- function(sobjint,
                                         crossconditionDE_lfc_thres,
                                         crossconditionDE_min.pct,
                                         workernum = 1L,
-                                        crossconditionDE_min.cells = 10L
+                                        crossconditionDE_min.cells = 10L,
+                                        write_separate_tables = TRUE
                                         
 ){
   
@@ -1269,7 +1296,7 @@ de_across_conditions_module <- function(sobjint,
         "_significant.csv"
       ))
     )
-    .write_numdegs_summary(
+    numdegs <- .write_numdegs_summary(
       de_results[significant, , drop = FALSE],
       comps,
       groupinglev_nicelabs,
@@ -1277,6 +1304,9 @@ de_across_conditions_module <- function(sobjint,
       resolved$rows,
       tested$untested
     )
+    if (isTRUE(write_separate_tables)) {
+      .write_separate_de_tables(tested$results, tested$counts, resolved$rows, numdegs, out_dir)
+    }
   }
 
   attr(de_results, "untested") <- tested$untested
@@ -1675,6 +1705,7 @@ de_results_by_cluster <- function(de_results, label) {
     data.frame(
       cluster = .clean_composition_cluster_label(display),
       significant = .logical_na_false(df$P.Value < 0.05),
+      BaselineProp = df$BaselineProp.Freq,
       PropMean_c1 = mean_of(view$up),
       PropMean_c0 = mean_of(view$down),
       PropRatio = df$PropRatio,
@@ -1688,6 +1719,7 @@ de_results_by_cluster <- function(de_results, label) {
     data.frame(
       cluster = .clean_composition_cluster_label(display),
       significant = .logical_na_false(df$p < 0.05),   # one cluster holds every cell, and has no p-value
+      BaselineProp = df$BaselineProp,
       PropMean_c1 = df$c1prop,
       PropMean_c0 = df$c0prop,
       PropRatio = df$PropRatio,
@@ -1705,7 +1737,7 @@ de_results_by_cluster <- function(de_results, label) {
   data.frame(
     label = character(), formula = character(), c0 = character(), c1 = character(),
     contrast = character(), up_label = character(), down_label = character(),
-    cluster = character(), significant = logical(),
+    cluster = character(), significant = logical(), BaselineProp = numeric(),
     PropMean_c1 = numeric(), PropMean_c0 = numeric(), PropRatio = numeric(),
     Tstatistic = numeric(), P.Value = numeric(), FDR = numeric(),
     stringsAsFactors = FALSE
@@ -1735,7 +1767,7 @@ de_results_by_cluster <- function(de_results, label) {
   }
   if (!length(pieces)) return(.composition_results_empty())
   out <- dplyr::bind_rows(pieces)
-  meta_cols <- c(.de_comparison_columns, "significant", "PropMean_c1", "PropMean_c0", "PropRatio", "Tstatistic", "P.Value", "FDR")
+  meta_cols <- c(.de_comparison_columns, "significant", "BaselineProp", "PropMean_c1", "PropMean_c0", "PropRatio", "Tstatistic", "P.Value", "FDR")
   out[, meta_cols, drop = FALSE]
 }
 
@@ -2874,6 +2906,7 @@ pathway_comparison_figures <- function(pathway_results,
 #' @param pwaycats UNTESTED CURRENTLY. character vector of msigdb pathways data.frame in gs_subcat to run.
 #' @param workernum integer. number of CPUs. default = 1.
 #' @param outdir_int string, directory to save pathways to. Will create a sub-directory called "pathwayanalysis_crosscondition" and save inside of there.
+#' @param write_separate_tables T/F, default \code{TRUE}: also write one table per comparison, category and cluster (\code{pathwaytable.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.
 #' @param cp.font.size numeric. size of pathway name test in summary plots. larger than 5 will likely result in name overlap and unreadable plots, currently not easy to solve
 #' @param pathway_seed integer, default 2022. Random seed set inside each
 #'   parallel worker immediately before every `fgsea::fgsea()` call, so p-values
@@ -2932,7 +2965,8 @@ pathwayanalysis_crosscondition_module <- function(de_results,
                                                   nthreads = 1L,
                                                   legacy = FALSE,
                                                   pathway_seed = 2022L,
-                                                  colors = NULL
+                                                  colors = NULL,
+                                                  write_separate_tables = TRUE
 ){
   
   
@@ -3016,6 +3050,7 @@ pathwayanalysis_crosscondition_module <- function(de_results,
     
     pwayoutdir <- paste0(outdir_int, '/pathwayanalysis_crosscondition/', lab, '/')
     if( !dir.exists(pwayoutdir) ){ dir.create(pwayoutdir, recursive = T) }
+    if (isTRUE(write_separate_tables)) .remove_old_tables(pwayoutdir, "^pathwaytable[.]csv$")
     
     
     ### loop thru pathway categories
@@ -3188,7 +3223,7 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           
           subcatout_clustdir <- paste0(subcatout, '/', .file_name(clust), '/')
           
-          suppressWarnings(dir.create(subcatout_clustdir, recursive = T))
+          if (isTRUE(write_separate_tables) || isTRUE(legacy)) .make_dir(subcatout_clustdir)
           
           
           #upcsv
@@ -3197,7 +3232,7 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           #gseares, leading edge needs to be adjusted...
           gseares$leadingEdge <- sapply(gseares$leadingEdge, function(x){ paste(x, collapse = '/') })
           
-          write.csv(gseares, subcatout_clustdir_gseares, quote = F, row.names = F)
+          if (isTRUE(write_separate_tables)) write.csv(gseares, subcatout_clustdir_gseares, quote = F, row.names = F)
 
           if (isTRUE(legacy)) {
             dp <- .pathway_cluster_dotplot(
@@ -3325,7 +3360,8 @@ pathwayanalysis_crosscondition_legacy <- function(de_results,
                                                   cp.font.size,
                                                   saving_algorithm = "qs2",
                                                   nthreads = 1L,
-                                                  pathway_seed = 2022L) {
+                                                  pathway_seed = 2022L,
+                                                  write_separate_tables = TRUE) {
   cl <- match.call()
   cl[[1L]] <- quote(pathwayanalysis_crosscondition_module)
   cl$legacy <- TRUE
@@ -3355,9 +3391,10 @@ pathwayanalysis_crosscondition_legacy <- function(de_results,
 #' @param pwaycats UNTESTED CURRENTLY. character vector of msigdb pathways data.frame in gs_subcat to run.
 #' @param workernum integer. number of CPUs. default = 1.
 #' @param outdir_int string, directory to save pathways to. Will create a sub-directory called "overrepresentation_pathway_analysis" and save inside of there.
+#' @param write_separate_tables T/F, default \code{TRUE}: also write one table per comparison, category and cluster (\code{significantpathways_<cluster>.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.
 #'
-#' @return Flat `ora_results` data.frame (pathway x cluster x category x comparison x direction).
-#'   Per-cluster CSVs are still written under `outdir_int`.
+#' @return Flat `ora_results` data.frame (pathway x cluster x category x comparison x direction), as in
+#'   \code{ora_results.csv}.
 #' @export
 #'
 #' @examples
@@ -3399,7 +3436,8 @@ ORA_crosscondition_module <- function(de_results,
                                       workernum,
                                       outdir_int,
                                       saving_algorithm = "qs2",
-                                      nthreads = 1L
+                                      nthreads = 1L,
+                                      write_separate_tables = TRUE
 ){
   
   
@@ -3472,7 +3510,10 @@ ORA_crosscondition_module <- function(de_results,
     tested <- split(as.character(de_sub$gene_symbol), factor(de_sub$cluster, levels = clusters))
     
     pwayoutdir <- paste0(outdir_int, '/overrepresentation_pathway_analysis/', lab, '/')
-    if( !dir.exists(pwayoutdir) ){ dir.create(pwayoutdir, recursive = T) }
+    if (isTRUE(write_separate_tables)) {
+      .make_dir(pwayoutdir)
+      .remove_old_tables(pwayoutdir, "^significantpathways_.*[.]csv$")
+    }
     
     
     ### loop thru pathway categories
@@ -3638,18 +3679,10 @@ ORA_crosscondition_module <- function(de_results,
           signres <- pwayres_DE_across_conditions_per_cluster
           
           #save csv
-          
-          # prep subfolder
-          suppressWarnings(dir.create(subcatout, recursive = T))
-          
-          
-          #csv file
-          subcatout_clustdir_gseares <- paste0(subcatout, '/significantpathways_', .file_name(clust), '.csv')
-          
-          
-          
-          
-          write.csv(signres, subcatout_clustdir_gseares, quote = F, row.names = F)
+          if (isTRUE(write_separate_tables)) {
+            .make_dir(subcatout)
+            write.csv(signres, paste0(subcatout, '/significantpathways_', .file_name(clust), '.csv'), quote = F, row.names = F)
+          }
           
           
           
@@ -3705,6 +3738,8 @@ ORA_crosscondition_module <- function(de_results,
   ora_results <- .flatten_ora_results(comparisons, pathway_analysis_mainlist_comps)
 
   pwayoutdir <- paste0(outdir_int, '/overrepresentation_pathway_analysis/')
+  .make_dir(pwayoutdir)
+  data.table::fwrite(ora_results, file.path(pwayoutdir, "ora_results.csv"), na = "NA")
   DE_pathways_plot_objects_list_file <- scdapp_object_path(
     paste0(pwayoutdir, '/DE_ORA_list_object'),
     saving_algorithm
@@ -3753,8 +3788,10 @@ ORA_crosscondition_module <- function(de_results,
 #' @param grouping_variable string, column name of identity in Seurat object meta.data to stratify DE by. For example, clusters or celltype. Will perform A vs B DE in each of these groupings. Default is "seurat_clusters"
 #' @param compositional_test string, which test to use, either "propeller" or "chisq"; will use chisq if not set and issue a warning
 #' @param fill_barplots T/F, whether to "fill" the annotation barplots on the side of the heatmap, normalizing to 1; default = T
+#' @param write_separate_tables T/F, default \code{TRUE}: also write one table per comparison (\code{CompositionAnalysis.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.
 #'
-#' @return A list with `composition_results` (flat data.frame: one row per cluster x comparison),
+#' @return A list with `composition_results` (flat data.frame: one row per cluster x comparison, as in
+#'   \code{composition_results.csv}; `BaselineProp` is the share of the cluster in all compared cells),
 #'   `composition_plots` (named list of per-comparison ComplexHeatmap objects), and
 #'   `globalcomposition` (cell counts and proportion tables).
 #' @export
@@ -3810,7 +3847,8 @@ compositional_analysis_module <- function(sobjint,
                                           outdir_int,
                                           grouping_variable,
                                           compositional_test,
-                                          fill_barplots
+                                          fill_barplots,
+                                          write_separate_tables = TRUE
 ){
 
   require(ComplexHeatmap)
@@ -3957,6 +3995,8 @@ compositional_analysis_module <- function(sobjint,
         block <- if (length(row$random)) sample_metadata[[row$random]]
         pres <- .propeller_ttest(prop.list, design[, names(weights), drop = FALSE], weights, block)
         pres <- .propeller_add_means(pres, prop.list$Proportions, view)
+        compared <- table(cluster_of_cell[sample_of_cell %in% shown$Code])
+        pres$BaselineProp.Freq <- as.numeric(compared[rownames(pres)]) / sum(compared)
       }
       pres <- .propeller_format_pres(pres, view)
 
@@ -4062,6 +4102,7 @@ compositional_analysis_module <- function(sobjint,
                            PropRatio = pt$estimate[1] / pt$estimate[2],
                            difference = pt$estimate[1] - pt$estimate[2],
                            p = pt$p.value,
+                           BaselineProp = sum(x) / sum(n),
                            row.names = NULL)
 
 
@@ -4134,9 +4175,11 @@ compositional_analysis_module <- function(sobjint,
     }
 
     .make_dir(outdir_comp_thiscomparison)
-
-    compresfile <- paste0(outdir_comp_thiscomparison, '/CompositionAnalysis.csv')
-    write.csv(compres, file = compresfile, quote = F)
+    
+    if (isTRUE(write_separate_tables)) {
+      compresfile <- paste0(outdir_comp_thiscomparison, '/CompositionAnalysis.csv')
+      write.csv(.separate_composition_table(compres), file = compresfile, quote = F)
+    }
 
     if (!is.null(hmprop_comp)) {
       hmprop_comp_file <- paste0(outdir_comp_thiscomparison, '/HeatmapProportions.pdf')
@@ -4153,6 +4196,7 @@ compositional_analysis_module <- function(sobjint,
   names(composition_comps) <- comps$labels
 
   composition_results <- .flatten_composition_results(comps, composition_comps, resolved$rows)
+  data.table::fwrite(composition_results, file.path(outdir_comp, "composition_results.csv"), na = "NA")
   composition_plots <- lapply(composition_comps, function(x) x$hmprop_comp)
   names(composition_plots) <- names(composition_comps)
 

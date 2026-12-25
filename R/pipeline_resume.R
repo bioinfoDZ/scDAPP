@@ -31,7 +31,8 @@
 
 # Raise this when a change alters what a saved stage holds, so that stages saved before it are made again.
 # 2: cell ids of the RISC sweep, clusters of inputs with a Cluster column, default assay of hashed inputs.
-.resume_cache_version <- 2L
+# 3: cells are named <Code>_<barcode>, and the sweep keeps the clusters and embeddings of the full data.
+.resume_cache_version <- 3L
 
 .resume_downstream_stages <- function(stage) {
   idx <- match(stage, .resume_stages)
@@ -315,7 +316,7 @@
     return(FALSE)
   }
   files <- file.path(stability_outdir, .resume_stability_csv_names())
-  all(file.exists(files))
+  all(file.exists(files)) && any(.has_stability_reference(stability_outdir, "qs2"), .has_stability_reference(stability_outdir, "RDS"))
 }
 
 #' @keywords internal
@@ -439,28 +440,29 @@
 }
 
 #' Rebuild auto_selection from a completed stability_outdir.
+#'
+#' The cutoffs are not part of the fingerprint of the sweep, so they can be
+#' changed without another one.
 #' @keywords internal
-.resume_load_stability_auto_selection <- function(stability_outdir) {
-  means <- utils::read.csv(
-    file.path(stability_outdir, "perparam_meanscores.csv"),
-    stringsAsFactors = FALSE
+.resume_load_stability_auto_selection <- function(
+    stability_outdir,
+    stability_cutoffs = c(0.6, 0.75, 0.9),
+    stability_main_cutoff = 0.75
+) {
+  tables <- .load_stability_tables(stability_dir = stability_outdir)
+  picks <- .stability_picks(
+    tables$perparam_meanscores, tables$perclust_jaccard_mean_acrossbootstraps, stability_cutoffs, stability_main_cutoff
   )
-  best <- .pick_best_stability_params(means)
-  selected <- means$params_i[means$MAX == "*"]
-  if (!length(selected) || is.na(selected[1])) {
-    selected <- means$params_i[
-      which.max(0.5 * means$ARI_mean + 0.5 * means$Jaccard_mean_of_clustermeans)
-    ]
-  }
+  .write_stability_picks(picks, stability_outdir)
+  main <- .main_pick(picks)
   sel <- .risc_reference_selection_read(stability_outdir)
   list(
-    pcs_int = best$pcs_int,
-    res_int = best$res_int,
-    selected_params_i = selected[1],
+    pcs_int = main$pcs_int,
+    res_int = main$res_int,
+    picks = picks,
+    selected_params_i = main$params_i,
     sweep_dir = stability_outdir,
-    stability = list(
-      perparam_meanscores = means
-    ),
+    stability = tables,
     selected_risc_reference = if (!is.null(sel)) sel$selected_code else NULL,
     risc_reference_selection = sel
   )

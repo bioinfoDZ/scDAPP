@@ -28,7 +28,8 @@ comparative_module(
   crossconditionDE_min.pct = NULL,
   crossconditionDE_min.cells = 10L,
   pathway_padj_thres = 0.1,
-  pcs_int = NULL
+  pcs_int = NULL,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -97,6 +98,12 @@ of cells if it has at least this many of them. Default 10.}
 clusters of the object were made with. The pipeline records it in
 \code{sobjint@misc$scDAPP}, and in older objects it is part of the name of
 the cluster column.}
+
+\item{write_separate_tables}{Also write the results in separate files, one per
+comparison and group of cells, with the file names and columns of scDAPP
+v1.3.1. The joined tables, which are always written, have all of it. The
+separate files are kept for scripts made for v1.3.1. Most users can set this
+to \code{FALSE}.}
 }
 \value{
 List with the object used, \code{grouping_variable}, comparative
@@ -118,5 +125,7 @@ unless \code{render_html = FALSE}.
 Assay, slot, and Milo reductions follow the parent integration method, read
 from \code{sobjint@misc$scDAPP$integration_method} unless
 \code{integration_method} is passed. Milo uses the PCs that the clusters of the
-object were made with, see \code{pcs_int}.
+object were made with, see \code{pcs_int}. When \code{grouping_variable} has the
+clusters of one of the \code{stability_cutoffs} of the pipeline, Milo and the
+report use the embedding and UMAP of those clusters.
 }

@@ -2,12 +2,14 @@
 % Please edit documentation in R/integration_config.R
 \name{.align_concat_matlist_to_object}
 \alias{.align_concat_matlist_to_object}
-\title{Place each sample's count matrix onto integrated cell names.}
+\title{The counts of all samples in the cell order of the integrated object.}
 \usage{
 .align_concat_matlist_to_object(matlist, sobjint)
 }
+\arguments{
+\item{matlist}{Counts per sample, named with the Codes.}
+}
 \description{
-Matches original ids (\code{scBarcode}, else \code{Barcode}) within
-\code{Code}. A shared 10x barcode is not looked up in the concatenated matrix.
+The cells have the same names in both. Stops when a cell is missing.
 }
 \keyword{internal}

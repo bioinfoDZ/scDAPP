@@ -1,0 +1,43 @@
+<!-- Used by the main report and by the report of subset_module(). Needs other_cutoffs (from .other_pick_plots()), int_auto_selection$picks, object_file and cluster_word. -->
+
+```{r other_cutoffs_intro, results='asis'}
+.main <- scDAPP:::.main_pick(int_auto_selection$picks)
+.fence <- strrep('`', 3)
+cat(sprintf('
+# Clusters at other stability cutoffs
+
+Everything else in this report uses the clusters of the main cutoff, %s. Here are the clusters of the other cutoffs, each on the UMAP they were made from. They are columns of the same object, so any of them can be used instead, without a new integration.
+
+For DE, composition, Milo and pathways in the clusters of another cutoff, pass their column to `comparative_module()`:
+
+%s
+', .main$cutoff, paste0(
+  .fence, 'r\nscDAPP::comparative_module(\n',
+  '  sobjint = scDAPP::read_scdapp_object("', object_file, '"),\n',
+  '  sample_metadata = sample_metadata, comps = comps,   # the same tables as for this run\n',
+  '  outdir = "path/to/new/folder",\n',
+  '  grouping_variable = "', other_cutoffs[[1]]$pick$column, '"\n)\n', .fence, '\n'
+)))
+```
+
+```{r other_cutoffs, results='asis', fig.keep='all', message=FALSE, fig.width=8, fig.height=8}
+for (.one in other_cutoffs) {
+  .p <- .one$pick
+  cat(sprintf(
+    '\n\n## Cutoff %s: %d clusters\n\n%d PCs and resolution %s, with a stability score of %.2f. The column of these clusters is `%s`. %d of them are reproducible, with a mean Jaccard overlap of at least %s with the clusters of the bootstraps.%s%s\n\n',
+    paste(.one$cutoffs, collapse = ' and '), .p$n_clusters, .p$pcs_int, .p$res_int, .p$score, .p$column, .p$n_reproducible, scDAPP:::.reproducible_jaccard,
+    if (.p$reached) '' else ' No combination reaches this cutoff, so the one with the highest score is shown.',
+    if (is.null(.one$table$`Cell type`)) '' else ' The cell type is the one with the highest mean score of label transfer. It is left out below a score of 0.3, and marked as putative below 0.5.'
+  ))
+  print(knitr::kable(.one$table, digits = 2, row.names = FALSE))
+  cat('\n\n### UMAP\n\n')
+  print(.one$umap)
+  cat('\n\n### How they relate to the main clusters\n\nNumbers of cells. Each row is one of these clusters, and the colors show how its cells are divided over the main clusters.\n\n')
+  print(.one$from_main)
+  if (!is.null(.one$markers)) {
+    cat('\n\n### Marker genes\n\nTop 5 markers of each cluster, averaged over its cells. The full table is in the folder of the main markers.\n\n')
+    print(.one$markers)
+  }
+}
+rm(.one, .p)
+```

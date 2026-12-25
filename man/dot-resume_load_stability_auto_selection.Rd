@@ -4,9 +4,14 @@
 \alias{.resume_load_stability_auto_selection}
 \title{Rebuild auto_selection from a completed stability_outdir.}
 \usage{
-.resume_load_stability_auto_selection(stability_outdir)
+.resume_load_stability_auto_selection(
+  stability_outdir,
+  stability_cutoffs = c(0.6, 0.75, 0.9),
+  stability_main_cutoff = 0.75
+)
 }
 \description{
-Rebuild auto_selection from a completed stability_outdir.
+The cutoffs are not part of the fingerprint of the sweep, so they can be
+changed without another one.
 }
 \keyword{internal}

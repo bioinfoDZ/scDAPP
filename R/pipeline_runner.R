@@ -76,6 +76,8 @@ r_package_test <- function() {
 #' @param stability_sweep_maxPCs PC grid when `pcs_int = "auto"`
 #' @param stability_sweep_res resolution grid when `res_int = "auto"`
 #' @param stability_propcells.perrep cell fraction per bootstrap replicate (default 0.8)
+#' @param stability_cutoffs numbers between 0 and 1, default `c(0.6, 0.75, 0.9)`; stability scores for auto tuning. For each, the combination of PCs and resolution with the most reproducible clusters is taken among those that reach it. The clusters of all cutoffs are in the integrated object and in the report. `NULL` takes the combination with the highest score, which usually has only a few large clusters. Cutoffs can be changed in a rerun without another sweep.
+#' @param stability_main_cutoff the one of `stability_cutoffs` whose clusters are used for markers, composition, Milo, DE, pathways and ORA; default 0.75. For the clusters of another cutoff, use [comparative_module()] afterwards.
 #' @param RISC_louvain_neighbors integer, default = 10; number of nearest neighbors to consider during clustering; see `RISC::scCluster()` or `scDAPP::scCluster_louvain_res()` where implementation of this is unchanged
 #' @param integration_method character; sample integration backend. One of `RISC` (default), `RISC_Fast` (RISC with a vectorized embedding and OLS correction and no eigen adjustment; much faster stability sweeps, results differ from `RISC` above 10 PCs), or Seurat v5 `IntegrateLayers` methods (`CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, `RPCAIntegration_SCT`, `HarmonyIntegration`). See `integration_method_choices()`.
 #' @param Pseudobulk_mode T/F. Sets the cross-conditional analysis mode. TRUE uses pseudobulk EdgeR (or Dream) for DE testing and propeller for compositional analysis. FALSE uses single-cell wilcox test within Seurat for DE testing and 2-prop Z test within the `prop.test()` function for compositional analysis.
@@ -99,6 +101,7 @@ r_package_test <- function() {
 #' @param msigdb_celltype_ora_top_markers integer, max markers per cluster after padj filter, ranked by score (default 100).
 #' @param input_seurat_obj T/F. If true, will read in Seurat objects from `datadir` with names matching the sample column of `sample_metadata`. Files may be `.rds` or `.qs2` (`Sample1.rds` or `Sample1.qs2`). Useful for data with some preprocessing or hashed data input.
 #' @param saving_algorithm \code{"qs2"} (default) or \code{"RDS"}. Format used when the pipeline writes R objects. \code{qs2} is faster for large Seurat objects. Inputs are read from whichever extension is on the file.
+#' @param write_separate_tables T/F, default is TRUE. The results of all comparisons are always written to joined tables: DE, GSEA, ORA, composition, and the cluster markers of the samples. With TRUE, they are also written to separate files, one per comparison and cluster (or per sample), with the file names and columns of scDAPP v1.3.1. The separate files have nothing that is not in the joined tables. They are kept for scripts made for v1.3.1. Most users can set this to FALSE.
 #' @param title string, title of HTML report. Default is "10X analysis - clustering and integration".
 #' @param author string, name of authors which will be shown on HTML report. We recommend passing a comma separated string. Default is "Alexander Ferrena, Deyou Zheng".
 #' @param pseudobulk_metadata FOR BACKWARDS COMPATIBILITY ONLY. Will be set to `sample_metadata`. string, path to a .csv file containing at least two columns: "Sample", matching exactly the sample names in `datadir`, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.
@@ -205,6 +208,8 @@ scRNAseq_pipeline_runner <- function(  datadir,
                                        stability_sweep_maxPCs,
                                        stability_sweep_res,
                                        stability_propcells.perrep,
+                                       stability_cutoffs,
+                                       stability_main_cutoff,
                                        RISC_louvain_neighbors,
                                        integration_method,
                                        
@@ -229,6 +234,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
                                        
                                        input_seurat_obj,
                                        saving_algorithm,
+                                       write_separate_tables,
                                        
                                        title,
                                        author,
@@ -286,6 +292,9 @@ scRNAseq_pipeline_runner <- function(  datadir,
   }
   if(missing(stability_sweep_res)){ stability_sweep_res <- seq(0.1, 1.5, by = 0.2)}
   if(missing(stability_propcells.perrep)){ stability_propcells.perrep <- 0.8}
+  if(missing(stability_cutoffs)){ stability_cutoffs <- c(0.6, 0.75, 0.9)}
+  if(missing(stability_main_cutoff)){ stability_main_cutoff <- 0.75}
+  .check_stability_cutoffs(stability_cutoffs, stability_main_cutoff)
   if(missing(RISC_louvain_neighbors)){ RISC_louvain_neighbors = 10}
   if(missing(integration_method)){ integration_method = "RISC"}
   integration_method <- match.arg(integration_method, scDAPP::integration_method_choices())
@@ -316,6 +325,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
   if(missing(input_seurat_obj)){ input_seurat_obj = FALSE}
   if(missing(saving_algorithm)){ saving_algorithm = "qs2"}
   saving_algorithm <- normalize_saving_algorithm(saving_algorithm)
+  if(missing(write_separate_tables)){ write_separate_tables = TRUE}
   
   if(missing(title)){title = 'scDAPP Report'}
   if(missing(author)){author = 'Pipeline prepared by Alexander Ferrena, Deyou Zheng, and colleagues'}
@@ -462,6 +472,8 @@ scRNAseq_pipeline_runner <- function(  datadir,
                       stability_sweep_maxPCs = stability_sweep_maxPCs,
                       stability_sweep_res = stability_sweep_res,
                       stability_propcells.perrep = stability_propcells.perrep,
+                      stability_cutoffs = stability_cutoffs,
+                      stability_main_cutoff = stability_main_cutoff,
                       RISC_louvain_neighbors = RISC_louvain_neighbors,
                       integration_method = integration_method,
                       
@@ -487,6 +499,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
                       
                       input_seurat_obj = input_seurat_obj,
                       saving_algorithm = saving_algorithm,
+                      write_separate_tables = write_separate_tables,
                       
                       title = title,
                       author = author

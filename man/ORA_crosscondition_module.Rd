@@ -17,7 +17,8 @@ ORA_crosscondition_module(
   workernum,
   outdir_int,
   saving_algorithm = "qs2",
-  nthreads = 1L
+  nthreads = 1L,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -36,10 +37,12 @@ ORA_crosscondition_module(
 \item{workernum}{integer. number of CPUs. default = 1.}
 
 \item{outdir_int}{string, directory to save pathways to. Will create a sub-directory called "overrepresentation_pathway_analysis" and save inside of there.}
+
+\item{write_separate_tables}{T/F, default \code{TRUE}: also write one table per comparison, category and cluster (\code{significantpathways_<cluster>.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.}
 }
 \value{
-Flat \code{ora_results} data.frame (pathway x cluster x category x comparison x direction).
-Per-cluster CSVs are still written under \code{outdir_int}.
+Flat \code{ora_results} data.frame (pathway x cluster x category x comparison x direction), as in
+\code{ora_results.csv}.
 }
 \description{
 This function is a modular component of the scRNAseq pipeline. Perform OverRepresentation Analysis (ORA) via the ClusterProfiler package on the results of differential expression (DE) analysis for cross-condition comparison. Multiple conditions are supported. ClusterProfiler objects and tables are saved.

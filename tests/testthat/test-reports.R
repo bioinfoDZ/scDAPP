@@ -25,8 +25,9 @@ test_that("single-cell mode shows the heatmap of sample means instead of the pse
 test_that("both reports and the main report take every section from the same files", {
   used <- function(f) unique(regmatches(x <- paste(readLines(system.file("rmd", f, package = "scDAPP")), collapse = "\n"), gregexpr("(?<=report_section\\(\")[a-z_]+", x, perl = TRUE))[[1]])
   main <- used("scRNAseq_clustering_integration.Rmd")
-  expect_setequal(main, c("stability", "umap", "label_transfer", "composition", "milo", "de", "pathway", "ora", "warnings"))
-  expect_setequal(used("subset_module_report.Rmd"), main); expect_setequal(used("comparative_module_report.Rmd"), setdiff(main, c("stability", "label_transfer")))
+  expect_setequal(main, c("stability", "umap", "label_transfer", "other_cutoffs", "composition", "milo", "de", "pathway", "ora", "warnings"))
+  expect_setequal(used("subset_module_report.Rmd"), c(main, "markers"))   # the main report has more on markers than this section
+  expect_setequal(used("comparative_module_report.Rmd"), setdiff(main, c("stability", "label_transfer", "other_cutoffs")))
   for (s in main) expect_true(file.exists(scDAPP:::.report_section(s)))
 })
 

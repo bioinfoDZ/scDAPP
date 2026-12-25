@@ -2,20 +2,18 @@
 % Please edit documentation in R/integration_config.R
 \name{.align_integrated_metadata_to_sample}
 \alias{.align_integrated_metadata_to_sample}
-\title{Integrated metadata rows in per-sample cell order.}
+\title{Integrated metadata rows in the cell order of one sample.}
 \usage{
 .align_integrated_metadata_to_sample(int_md, sample_md, sample_code = NULL)
 }
 \arguments{
-\item{int_md}{Integrated metadata already restricted to one sample.}
+\item{int_md}{Integrated metadata.}
 
 \item{sample_md}{Per-sample metadata in object cell order.}
 
 \item{sample_code}{Optional sample id used in error messages.}
 }
 \description{
-Matches each per-sample \code{Barcode} to integrated \code{scBarcode} when
-that column exists, otherwise to \code{Barcode}. Row names of the result are
-the integrated cell names. Stops when a hit is missing or duplicated.
+The cells have the same names in both. Stops when a cell is missing.
 }
 \keyword{internal}

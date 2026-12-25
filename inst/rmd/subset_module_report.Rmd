@@ -85,7 +85,13 @@ if (!stability_ran) cat("The number of PCs and the resolution were set by the us
 ```{r, child = if (!is.null(umap_plots)) scDAPP:::.report_section("umap")}
 ```
 
+```{r, child = if (!is.null(marker_heatmap)) scDAPP:::.report_section("markers")}
+```
+
 ```{r, child = if (!is.null(label_transfer_plots)) scDAPP:::.report_section("label_transfer")}
+```
+
+```{r, child = if (length(other_cutoffs)) scDAPP:::.report_section("other_cutoffs")}
 ```
 
 ```{r, child = scDAPP:::.report_section("composition")}

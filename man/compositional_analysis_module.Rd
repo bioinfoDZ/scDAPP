@@ -11,7 +11,8 @@ compositional_analysis_module(
   outdir_int,
   grouping_variable,
   compositional_test,
-  fill_barplots
+  fill_barplots,
+  write_separate_tables = TRUE
 )
 }
 \arguments{
@@ -28,9 +29,12 @@ compositional_analysis_module(
 \item{compositional_test}{string, which test to use, either "propeller" or "chisq"; will use chisq if not set and issue a warning}
 
 \item{fill_barplots}{T/F, whether to "fill" the annotation barplots on the side of the heatmap, normalizing to 1; default = T}
+
+\item{write_separate_tables}{T/F, default \code{TRUE}: also write one table per comparison (\code{CompositionAnalysis.csv}), with the file names and columns of scDAPP v1.3.1. The joined table, which is always written, has all of it. The separate files are kept for scripts made for v1.3.1. Most users can set this to \code{FALSE}.}
 }
 \value{
-A list with \code{composition_results} (flat data.frame: one row per cluster x comparison),
+A list with \code{composition_results} (flat data.frame: one row per cluster x comparison, as in
+\code{composition_results.csv}; \code{BaselineProp} is the share of the cluster in all compared cells),
 \code{composition_plots} (named list of per-comparison ComplexHeatmap objects), and
 \code{globalcomposition} (cell counts and proportion tables).
 }
