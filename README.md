@@ -221,7 +221,7 @@ Assays and layers in the integrated Seurat object at `multisample_integration/da
 
 `integration_method = "RISC"`
 
-- **Integrated_RISC** assay: `data` = batch-corrected log-normalized matrix from RISC; `counts` ≈ `expm1(data)`. Primary assay for plotting and Wilcox DE.
+- **Integrated_RISC** assay: `data` = batch-corrected log-normalized matrix from RISC; `counts` ≈ `expm1(data)`. Primary assay for plotting and Wilcox DE. The dot plots of pseudobulk DEGs show the RNA counts.
 - **RISC-object_integrated.qs2** in the same folder holds the native RISC object.
 
 **Seurat integration methods** (`CCAIntegration`, `RPCAIntegration`, `HarmonyIntegration`, `*_SCT`)

@@ -1,0 +1,33 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). Needs comps, ora_results and cluster_word. -->
+
+# Overrepresentation analysis
+
+```{r ora_results_tables, results='asis'}
+scDAPP:::.say('Overrepresentation analysis (ORA) asks whether the significant DEGs of a cluster contain more genes of a pathway than expected by chance. Genes that are up and genes that are down are tested separately. The background is all genes that were tested in the cluster. At least 7 DEGs are needed. The tables show at most 5 pathways for each integrated cluster and direction, those with the lowest adjusted P values. All results are in `overrepresentation_pathway_analysis/`.\n\n', cluster_word)
+
+for (lab in comps$label) {
+  cat('\n\n## ', lab, '\n\n', sep = '')
+  ora_sub <- if (is.data.frame(ora_results)) ora_results[ora_results$label == lab, , drop = FALSE]
+  if (is.null(ora_sub) || !nrow(ora_sub)) {
+    cat('No pathways were enriched.\n\n')
+    next
+  }
+  ora_sub <- ora_sub[order(ora_sub$p.adjust), , drop = FALSE]
+  ora_sub <- ora_sub[ave(seq_len(nrow(ora_sub)), ora_sub$cluster, ora_sub$Direction, FUN = seq_along) <= 5, , drop = FALSE]
+  ora_sub <- ora_sub[order(match(ora_sub$cluster, stringr::str_sort(unique(ora_sub$cluster), numeric = TRUE)), ora_sub$Direction, ora_sub$p.adjust), , drop = FALSE]
+  print(knitr::kable(
+    data.frame(
+      Cluster = ora_sub$cluster,
+      Direction = ora_sub$Direction,
+      Category = ora_sub$pathway_category,
+      Pathway = gsub('_', ' ', ora_sub$Description),
+      DEGs = ora_sub$GeneRatio,
+      Background = ora_sub$BgRatio,
+      'Adjusted P' = formatC(ora_sub$p.adjust, format = 'g', digits = 2),
+      check.names = FALSE
+    ),
+    row.names = FALSE,
+    align = 'lllllrr'
+  ))
+}
+```

@@ -1,0 +1,86 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). Needs comps, comparisons, pathway_results, de_results, sample_metadata, metadata_colors and int_fig. -->
+
+# Pathway analysis
+
+
+Pathway analysis for the cross-condition analysis is performed for overexpressed and underexpressed genes for each cluster. This is done via Gene Set Enrichment Analysis (GSEA) [(Subramanian et al 2005)](https://www.pnas.org/doi/10.1073/pnas.0506580102).
+
+GSEA is preferred over other pathway analysis such as Fisher tests or chi-square tests because it does not require making arbitrary cutoffs to the number of DEGs and takes into account how strongly differentially expressed each gene may be. For the latter, data-driven gene-specific weight is applied. We use a standard weighting method of -log10(P-value) * sign of Log Fold Change.
+
+The pathways we choose in pathway analysis are derived from the Molecular Signatures Database (MSigDB) where they are sorted by categories, such as Gene Ontology (GO) Biological Process, GO Molecular Function, KEGG, Reactome, etc. These are databases that annotate genes by function or molecular pathway.
+
+
+```{r print_pathway_to_html, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=int_fig$comparison$height}
+
+
+compslen <- nrow(comps)
+
+for(compidx in c(1:compslen) ){
+
+
+  lab <- comps$label[compidx]
+
+  figs <- scDAPP::pathway_comparison_figures(
+    pathway_results = pathway_results,
+    label = lab,
+    de_results = de_results,
+    sample_metadata = sample_metadata,
+    colors = metadata_colors
+  )
+  summplots_cats <- figs$summary
+  score_heats <- figs$heatmaps
+  pathway_analysis_main_nonull <- summplots_cats
+
+  cat(sprintf("\n\n## %s\n\n", lab))
+  cat(scDAPP:::.direction_text(comparisons[[lab]], "expression of the pathway\'s genes"), "\n\n")
+  
+  
+  
+  
+  
+  
+  # One combined summary dot plot per category, then leading-edge heatmaps per cluster.
+  for(i in seq_along(pathway_analysis_main_nonull)){
+
+    cat <- names(pathway_analysis_main_nonull)[i]
+    cat(sprintf("\n\n### %s\n\n", cat))
+
+    summplot <- NULL
+    if (!is.null(summplots_cats)) summplot <- summplots_cats[[cat]]
+    if (is.null(summplot) || !inherits(summplot, "ggplot")) {
+      cat("\n\n#### Summary, no pathways enriched\n\nThis category had no significantly enriched pathways.\n\n")
+    } else {
+      cat("\n\n#### Summary of enriched pathways\n\n")
+      cat("Dot color is the normalized enrichment score. Red is positive and blue is negative. If a category has more than 30 pathway rows, the plot keeps the top 5 per cluster in each direction, and still shows a pathway in every cluster where it was enriched.\n\n")
+      print(summplot)
+    }
+
+    heats <- NULL
+    if (!is.null(score_heats)) heats <- score_heats[[cat]]
+    if (is.null(heats)) heats <- list()
+    heats <- heats[!vapply(heats, is.null, logical(1))]
+    if (!length(heats)) next
+
+    cat("\n\n#### Leading-edge expression by cluster\n\n")
+    cat("Each heatmap is the mean log1p of the normalized pseudobulk counts of the leading-edge genes for the pathways from the summary plot in that cluster. When the formula is Condition only, the columns are the samples that are compared, split by group. With other formulas they are all samples, annotated by the variables in the formula and Condition. The bar on the left is the normalized enrichment score.\n\n")
+
+    for (clust in names(heats)) {
+      cat(sprintf("\n\n##### %s\n\n", clust))
+      one <- heats[[clust]]
+      print(knitr::kable(one$table))
+      print(one$heatmap)
+      cat("\n\n")
+    }
+
+  } # close category by category for loop
+
+  rm(figs, summplots_cats, score_heats)
+  invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
+
+} # close comparisons loop
+
+
+
+
+
+```

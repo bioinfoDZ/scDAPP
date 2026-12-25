@@ -12,11 +12,19 @@
   datadir = NULL,
   matlist_path = NULL,
   cell_rownames = NULL,
+  cells_by_sample = NULL,
   input_seurat_obj = FALSE,
   risc_ncore = 1L
 )
 }
 \arguments{
+\item{cell_rownames}{Optional flat id set. Prefer \code{cells_by_sample} when
+barcodes can collide across samples.}
+
+\item{cells_by_sample}{Named list of original barcodes to keep, one vector
+per sample \code{Code}. A shared id sampled in one sample is not kept in
+the others. When set, \code{cell_rownames} is ignored.}
+
 \item{risc_ncore}{Passed to \code{scMultiIntegrate}. Per-sample socket prep uses \code{min(risc_ncore, n samples)}.}
 }
 \description{

@@ -28,6 +28,8 @@ dependencies:
   - bioconductor-clusterprofiler
   - bioconductor-variancepartition
   - bioconductor-milor
+  - bioconductor-biocneighbors
+  - r-data.table
   - bioconductor-singlecellexperiment
   - bioconductor-deseq2
   - r-presto

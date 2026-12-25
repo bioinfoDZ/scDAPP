@@ -44,6 +44,7 @@ params:
   crossconditionDE_padj_thres: NULL
   crossconditionDE_lfc_thres: NULL
   crossconditionDE_min.pct: NULL
+  crossconditionDE_min.cells: 10
   pathway_padj_thres: 0.1
   species: 'Homo sapiens'
   msigdbr_cache_dir: NULL
@@ -115,6 +116,17 @@ knitr::opts_chunk$set(echo = T, warning=FALSE, message=FALSE, results = 'hold', 
 #set whole project directory (use this instead of setwd() in rmd)
 # knitr::opts_knit$set(root.dir = rprojroot::find_rstudio_root_file())
 #hopefully commenting just works with cwd
+
+# Messages and warnings of the code go to the console, which is the log of a run on a cluster. The report has
+# its own list of warnings at the end. Before version 1.42, knitr did this with FALSE.
+if (utils::packageVersion("knitr") >= "1.42") {
+  to_console <- function(option) function(options) {
+    if (isFALSE(options[[option]])) options[[option]] <- NA
+    options
+  }
+  knitr::opts_hooks$set(message = to_console("message"), warning = to_console("warning"))
+}
+scDAPP:::.start_warning_log()
 
 #set do not stop knitting even with errors; obviously dangerous, for testing only
 knitr::opts_chunk$set(
@@ -232,17 +244,17 @@ if(is.null(input_seurat_obj)){input_seurat_obj <- F}
 outdir <- paste0(params$outdir, '/')
 if(is.null(outdir)){stop('Please set outdir, output folder')}
 
-dir.create(outdir, recursive = T)
+scDAPP:::.make_dir(outdir)
 
 #set up output dir for individual samples
 outdir_indi <- paste0(outdir, '/individualsample_analysis')
 
-dir.create(outdir_indi)
+scDAPP:::.make_dir(outdir_indi)
 
 #prep a dir for int results
 outdir_int <- paste0(outdir, '/multisample_integration/') 
 
-dir.create(outdir_int)
+scDAPP:::.make_dir(outdir_int)
 
 
 
@@ -369,6 +381,9 @@ de_th <- scDAPP::crosscondition_de_threshold_defaults(
 crossconditionDE_padj_thres <- de_th$padj
 crossconditionDE_lfc_thres <- de_th$lfc
 crossconditionDE_min.pct <- de_th$min_pct
+# Pseudobulk: a sample is used in a cluster if it has at least this many cells there
+crossconditionDE_min.cells <- params$crossconditionDE_min.cells
+if (is.null(crossconditionDE_min.cells)) crossconditionDE_min.cells <- 10
 
 
 pathway_padj_thres <- params$pathway_padj_thres
@@ -452,6 +467,8 @@ comps <- scDAPP::preflight_comparisons(
   DE_test = DE_test,
   run_MILO = run_MILO
 )
+# What the shared report sections call the groups of cells
+cluster_word <- 'integrated cluster'
 # For each comparison: its samples, their groups, and the names of its two directions
 resolved_comps <- scDAPP:::.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))
 comparisons <- resolved_comps$rows
@@ -495,6 +512,11 @@ pl <- list(datadir = datadir,
            res_indi = res_indi,
            pcs_int = pcs_int,
            res_int = res_int,
+           stability_outdir = stability_outdir,
+           stability_numreps = stability_numreps,
+           stability_sweep_maxPCs = stability_sweep_maxPCs,
+           stability_sweep_res = stability_sweep_res,
+           stability_propcells.perrep = stability_propcells.perrep,
            RISC_louvain_neighbors = RISC_louvain_neighbors,
            integration_method = integration_method,
            
@@ -503,23 +525,40 @@ pl <- list(datadir = datadir,
            crossconditionDE_padj_thres = crossconditionDE_padj_thres,
            crossconditionDE_lfc_thres = crossconditionDE_lfc_thres,
            crossconditionDE_min.pct = crossconditionDE_min.pct,
+           crossconditionDE_min.cells = crossconditionDE_min.cells,
            pathway_padj_thres = pathway_padj_thres,
            species = species,
+           msigdbr_cache_dir = msigdbr_cache_dir,
            run_ORA = run_ORA,
+           run_MILO = run_MILO,
+           milo_k = milo_k,
+           milo_k_max = milo_k_max,
+           milo_spatial_fdr = milo_spatial_fdr,
            run_msigdb_celltype_ora = run_msigdb_celltype_ora,
            msigdb_celltype_ora_marker_padj_thres = msigdb_celltype_ora_marker_padj_thres,
            msigdb_celltype_ora_top_markers = msigdb_celltype_ora_top_markers,
            
            workernum = workernum,
+           stability_workernum = stability_workernum,
            input_seurat_obj = input_seurat_obj,
-           saving_algorithm = saving_algorithm
+           saving_algorithm = saving_algorithm,
+           scDAPP_version = as.character(utils::packageVersion("scDAPP"))
 )
 
+# One value per row. A setting that was not given is shown as NULL, and a list has its values side by side.
 pldf <- data.frame(parameter = names(pl),
-                   value = unlist(pl))
+                   value = vapply(pl, function(x) if (is.null(x)) 'NULL' else paste(x, collapse = ' '), ''))
 
 #write it out
 write.csv(pldf, paste0(outdir, '/pipeline_parameters.csv'), quote = F, row.names = F)
+
+# The input of each sample. Also checked for changes when a run is resumed.
+input_files <- scDAPP:::.sample_input_files(
+  datadir,
+  setNames(sample_metadata$Sample, sample_metadata$Code),
+  input_seurat_obj,
+  saving_algorithm
+)
 
 # Pipeline resume: samples-stage fingerprint (comps/DE excluded)
 .resume_fp_samples <- scDAPP:::.resume_fingerprint_samples(
@@ -541,7 +580,8 @@ write.csv(pldf, paste0(outdir, '/pipeline_parameters.csv'), quote = F, row.names
   res_indi = res_indi,
   use_labeltransfer = use_labeltransfer,
   refdatapath = if (exists("refdatapath")) refdatapath else NULL,
-  m_reference = if (exists("m_reference")) m_reference else NULL
+  m_reference = if (exists("m_reference")) m_reference else NULL,
+  input_files = input_files
 )
 resume_samples <- scDAPP:::.resume_can_load(
   "samples",
@@ -578,32 +618,7 @@ This analysis used the [single cell Differential Analysis and Processing Pipelin
 Below is a short methods-section style description of the pipeline. More detailed information can be found in each sub-section. If required, software versions of all R packages can be found at the bottom of the document in the Session info section. The version of Cellranger can be found in the web_summary.html files provided with the data release. Please read carefully and adjust accordingly before using for manuscripts or applications.
 
 ```{r methods_intro, results='asis'}
-# Phrase for the report only. An empty DE_test is described with the runner
-# default and is not assigned.
-.de_test_for_report <- function(DE_test, Pseudobulk_mode) {
-  test <- DE_test
-  if (is.null(test) || length(test) != 1L || is.na(test) || !nzchar(as.character(test))) {
-    test <- if (isTRUE(Pseudobulk_mode)) "EdgeR-LRT" else "wilcox"
-  } else {
-    test <- as.character(test)
-  }
-  if (isTRUE(Pseudobulk_mode)) {
-    phrase <- switch(
-      test,
-      "EdgeR-LRT" = "a pseudobulk edgeR likelihood ratio test",
-      "EdgeR-QLF" = "a pseudobulk edgeR quasi-likelihood F-test",
-      "DESeq2" = "a pseudobulk DESeq2 Wald test",
-      "Dream" = "a pseudobulk dream mixed-model test (variancePartition)",
-      paste0("a pseudobulk ", test, " test")
-    )
-    paste0(phrase, " per cluster")
-  } else if (identical(test, "wilcox")) {
-    "the Wilcoxon rank-sum test (Seurat FindMarkers) per cluster"
-  } else {
-    paste0("the Seurat FindMarkers test (test.use = ", test, ") per cluster")
-  }
-}
-de_test_phrase <- .de_test_for_report(DE_test, Pseudobulk_mode)
+de_test_phrase <- scDAPP:::.de_test_phrase(DE_test, Pseudobulk_mode)
 
 text1_start <- paste0(
   "Sequencing data from the 10x Chromium samples were first analyzed with Cellranger to generate cell-level gene expression data [(10X Genomics)](https://support.10xgenomics.com/single-cell-gene-expression/software/pipelines/latest/what-is-cell-ranger). ",
@@ -657,21 +672,21 @@ text2_common <- paste0(
   ". ", text2_pcs_res
 )
 
-if (isTRUE(Pseudobulk_mode)) {
-  text2 <- paste0(
-    text2_common,
-    "Compositional analysis used the Propeller test (speckle package). ",
-    "Cross-condition differential expression used ", de_test_phrase, ". ",
-    "Pathway analysis used FGSEA; gene sets from msigdbr."
-  )
-} else {
-  text2 <- paste0(
-    text2_common,
-    "Compositional analysis used a 2-sample Z test (prop.test). ",
-    "Cross-condition differential expression used ", de_test_phrase, ". ",
-    "Pathway analysis used FGSEA; gene sets from msigdbr."
-  )
-}
+text2 <- paste0(
+  text2_common,
+  if (isTRUE(Pseudobulk_mode)) {
+    "Compositional analysis used the Propeller test (speckle package). "
+  } else {
+    "Compositional analysis used a 2-sample Z test (prop.test). "
+  },
+  if (isTRUE(Pseudobulk_mode) && isTRUE(run_MILO)) {
+    "Differential abundance of cell neighborhoods was tested with Milo [(Dann et al 2022)](https://www.nature.com/articles/s41587-021-01033-z). "
+  },
+  "Cross-condition differential expression used ", de_test_phrase, ". ",
+  "Pathway analysis used FGSEA",
+  if (isTRUE(run_ORA)) " and overrepresentation analysis with clusterProfiler",
+  "; gene sets from msigdbr."
+)
 
 alltext <- paste0(text1, "\n", text2)
 cat(alltext)
@@ -736,7 +751,13 @@ Here we list the key analysis parameters used in this analysis.
 cat(plotlab)
 
 rownames(pldf) <- NULL
-knitr::kable(pldf)
+
+# Paths as code, because markdown reads a ~ in them as formatting. Long ones may break anywhere
+shown_params <- pldf
+is_path <- grepl('/|~', shown_params$value)
+shown_params$value[is_path] <- paste0('`` ', shown_params$value[is_path], ' ``')
+cat('\n<style>td code { white-space: pre-wrap; overflow-wrap: anywhere; }</style>\n\n')
+knitr::kable(shown_params)
 
 
 ```
@@ -804,96 +825,29 @@ Flawed data points can include poor quality cells and multiplets. Poor quality c
 #set up output dir for individual samples
 outdir_indi <- paste0(outdir, '/individualsample_analysis')
 
-dir.create(outdir_indi)
+scDAPP:::.make_dir(outdir_indi)
 
 ### read in data ###
 
 
 
-### use pseudobulk_md for good sample order
-samples <- sample_metadata$Sample
-names(samples) <- sample_metadata$Code
+qcdir <- paste0(outdir_indi, '/qualitycontrol_filtering')
+qctmpdir <- paste0(qcdir, '/qctmpdir/')
 
-
-
-#read in data from filtered_feature_bc_matrix.h5 files or from Seurat object (ie for hashed)
-
-if(input_seurat_obj == T){## read in
-  sobjlist <- lapply(samples, function(samp){
-    message('\nReading in ', samp)
-    
-    
-    #for HTO, we will assume saved objects
-    sobjfile <- scDAPP::find_scdapp_object(file.path(datadir, samp), saving_algorithm)
-    sobj <- scDAPP::read_scdapp_object(sobjfile, nthreads = 1L)
-    
-    
-    
-    
-    #make project name the Condition_Sample
-    md_samp <- sample_metadata[sample_metadata$Sample==samp,,drop=F]
-    
-    #make project name the sample
-    sobj@project.name <- md_samp$Code
-    
-    #make orig.ident the code
-    sobj$orig.ident <- md_samp$Code
-    
-    #return seurat obj
-    sobj
-    
-    
-  })
-} else{
-  
-  ## read in
-  sobjlist <- lapply(samples, function(samp){
-    message('\nReading in ', samp)
-    
-    datafp <- paste0(datadir, '/', samp)
-    # if on hpc, use below
-    # datafp <- paste0(datadir, '/', samp, '/outs/')
-    
-    # for the dl data, we need to find the filepath
-    h5_filename <- grep(pattern = 'filtered_feature_bc_matrix.h5',
-                        list.files(datafp, recursive = T, full.names = T),
-                        value = T)
-    
-    
-    
-    
-    
-    #read in
-    sobj <- CreateSeuratObject(   Read10X_h5(h5_filename), 
-                                  min.cells= 3)
-    
-    
-    
-    
-    #make project name the Condition_Sample
-    md_samp <- sample_metadata[sample_metadata$Sample==samp,,drop=F]
-    
-    #make project name the sample
-    sobj@project.name <- md_samp$Code
-    
-    #make orig.ident the code
-    sobj$orig.ident <- md_samp$Code
-    
-    #return seurat obj
-    sobj
-    
-    
-  })
-  
+# Every sample is read, given its QC columns, and written to a temporary file. From here until the integration,
+# the samples stay in files and are read one at a time. A resumed run already has the processed samples.
+if (!isTRUE(resume_samples)) {
+  sample_files <- scDAPP:::.import_samples(
+    input_files,
+    qctmpdir,
+    input_seurat_obj,
+    saving_algorithm = saving_algorithm,
+    nthreads = workernum
+  )
 }
 
 
 ```
-
-
-
-
-
 
 
 
@@ -902,53 +856,21 @@ if(input_seurat_obj == T){## read in
 rawobjsdir <- NULL
 if (isTRUE(cluster_unfiltered)) {
   rawobjsdir <- paste0(outdir_indi, '/unfiltered_Seurat_objects')
-  dir.create(rawobjsdir, recursive = T)
+  scDAPP:::.make_dir(rawobjsdir)
 }
 
 outdir_indi_seuratobjs <- paste0(outdir_indi, '/processed_Seurat_objects')
-dir.create(outdir_indi_seuratobjs, recursive = T)
+scDAPP:::.make_dir(outdir_indi_seuratobjs)
 
-qcdir <- paste0(outdir_indi, '/qualitycontrol_filtering')
-dir.create(qcdir, recursive = T)
-
-qctmpdir <- paste0(qcdir, '/qctmpdir/')
+dir.create(qcdir, recursive = T, showWarnings = FALSE)
 
 if (isTRUE(resume_samples)) {
   message("Pipeline resume: skipping QC/DoubletFinder; loading qc_report_state")
-  .resume_loaded <- scDAPP:::.resume_load_samples(
-    outdir,
-    as.character(sample_metadata$Code),
-    saving_algorithm = saving_algorithm,
-    nthreads = workernum
-  )
+  .resume_loaded <- scDAPP:::.resume_load_qc(outdir, saving_algorithm = saving_algorithm, nthreads = workernum)
   aflist <- .resume_loaded$aflist
   mdlist <- .resume_loaded$mdlist
   rm(.resume_loaded)
 } else {
-
-sobjlist <- lapply(sobjlist, scDAPP::add_per_sample_qc_metadata)
-
-#make a temp dir and run one at a time or parallel with foreach...
-## remove seurat objects; save to tmp files instead...
-dir.create(qctmpdir, recursive = T)
-sobjlist <- lapply(sobjlist, function(sobj){
-  code <- sobj@project.name
-  tmpsobjfp <- scDAPP::scdapp_object_path(file.path(qctmpdir, code), saving_algorithm)
-  scDAPP::write_scdapp_object(
-    sobj,
-    tmpsobjfp,
-    saving_algorithm = saving_algorithm,
-    nthreads = workernum
-  )
-  return(sobj)
-})
-
-
-#clean up env
-
-rm(sobjlist)
-
-invisible(gc(full = T, reset = F, verbose = F))
 
 #actual processing steps
 
@@ -963,7 +885,7 @@ invisible(gc(full = T, reset = F, verbose = F))
 #8. save files (raw and filtered/processed)
 #9. return autofilter results
 
-cl <- parallel::makeCluster(workernum)
+cl <- scDAPP:::.make_cluster(workernum)
 doParallel::registerDoParallel(cl)
 
 
@@ -980,7 +902,7 @@ af_md_list <- foreach(code = sample_metadata$Code,
   options(future.globals.maxSize = 15000 * 1024^2)
 
   sobj <- scDAPP::read_scdapp_object(
-    scDAPP::scdapp_object_path(file.path(qctmpdir, code), saving_algorithm),
+    sample_files[[code]],
     nthreads = 1L
   )
 
@@ -998,7 +920,7 @@ af_md_list <- foreach(code = sample_metadata$Code,
     autofilter_loess_negative_residual_threshold = autofilter_loess_negative_residual_threshold,
     doubletFinder = doubletFinder,
     cluster_unfiltered = cluster_unfiltered,
-    qctmp_path = scDAPP::scdapp_object_path(file.path(qctmpdir, code), saving_algorithm),
+    qctmp_path = sample_files[[code]],
     rawobj_path = if (isTRUE(cluster_unfiltered)) {
       scDAPP::scdapp_object_path(
         file.path(rawobjsdir, paste0("Unfiltered-SeuratObject-", code)),
@@ -1037,6 +959,15 @@ rm(af_md_list)
 invisible(gc(full = T, reset = F, verbose = F))
 
 } # end else (!resume_samples) QC compute
+
+# The samples ran in parallel workers, where a warning would be lost
+doublets_failed <- Filter(Negate(is.null), lapply(aflist, `[[`, 'doubletfinder_error'))
+if (length(doublets_failed)) {
+  scDAPP:::.warn(
+    'DoubletFinder failed, so no doublets were removed from ',
+    paste0(names(doublets_failed), ' (', unlist(doublets_failed), ')', collapse = ', '), '.'
+  )
+}
 
 
 
@@ -1122,6 +1053,7 @@ fs <- lapply(names(aflist), function(samp) {
 fs <- dplyr::bind_cols(fs)
 fs <- t(fs)
 colnames(fs) <- unname(filter_labels[colnames(fs)])
+if (length(doublets_failed)) fs[names(doublets_failed), "Doublet"] <- NA
 fs <- rbind(fs, TOTAL = colSums(fs, na.rm = TRUE))
 
 
@@ -1331,6 +1263,11 @@ post_dens_mito <-  post_dens_mito + ggtitle('Post-Filter Percent Mito distributi
 dens_hemo <-   dens_hemo + ggtitle('Pre-Filter Percent Hemoglobin distribution plot')   
 post_dens_hemo <- post_dens_hemo + ggtitle('Post-Filter Percent Hemoglobin distribution plot')   
 
+# Long sample names leave little width for the panel: start the titles at the edge of the figure
+for (p in c('dens_UMI', 'post_dens_UMI', 'dens_feature', 'post_dens_feature', 'dens_mito', 'post_dens_mito', 'dens_hemo', 'post_dens_hemo')) {
+  assign(p, get(p) + theme(plot.title.position = 'plot'))
+}
+
 
 
 
@@ -1395,7 +1332,13 @@ if (isTRUE(autofilter_mito)) " globalfilter.mito is high mitochondrial-content o
 if (isTRUE(doubletFinder)) " Doublet is cells removed as putative doublets by DoubletFinder after autofilter." else "",
 " The TOTAL row is the sum of each column."))
 
-knitr::kable(fs)
+fs_shown <- fs
+fs_shown[is.na(fs_shown)] <- 'failed'
+print(knitr::kable(fs_shown, align = 'r'))
+
+if (length(doublets_failed)) {
+  cat('\n\nDoubletFinder failed for ', paste(names(doublets_failed), collapse = ', '), ', so no doublets were removed there. The reason is in the list of warnings at the end of this report.\n\n', sep = '')
+}
 
 
 
@@ -1657,27 +1600,20 @@ rm(aflist, bsl, combmd,
 invisible(gc(full = T, reset = F, verbose = F))
 
 if (isTRUE(resume_samples)) {
-  message("Pipeline resume: loading processed per-sample objects (skip SCT)")
-  .resume_loaded <- scDAPP:::.resume_load_samples(
-    outdir,
-    as.character(sample_metadata$Code),
-    saving_algorithm = saving_algorithm,
-    nthreads = workernum
-  )
-  sobjlist <- .resume_loaded$sobjlist
-  rm(.resume_loaded)
+  message("Pipeline resume: using the processed per-sample objects (skip SCT)")
+  sample_files <- scDAPP:::.object_files(scDAPP:::.resume_samples_dir(outdir), sample_metadata$Code, saving_algorithm)
 } else {
-# One socket worker per sample. Objects stay on disk until every sample finishes.
+# One socket worker per sample. Each works on the file of its sample.
 
-cl <- parallel::makeCluster(workernum)
+cl <- scDAPP:::.make_cluster(workernum)
 doParallel::registerDoParallel(cl)
 scDAPP:::.stability_cluster_register_workers(cl)
 
-foreach(code = sample_metadata$Code,
+foreach(sobj_path = sample_files,
         .packages = scDAPP:::.stability_foreach_packages(c('Seurat', 'glmGamPoi')),
         .verbose = TRUE) %dopar% {
   scDAPP:::.per_sample_sct_pca(
-    sobj_path = scDAPP::scdapp_object_path(file.path(qctmpdir, code), saving_algorithm),
+    sobj_path = sobj_path,
     verbose = verbose,
     saving_algorithm = saving_algorithm
   )
@@ -1685,23 +1621,19 @@ foreach(code = sample_metadata$Code,
 }
 
 parallel::stopCluster(cl)
-
-sobjlist <- lapply(sample_metadata$Code, function(code) {
-  scDAPP::read_scdapp_object(
-    scDAPP::scdapp_object_path(file.path(qctmpdir, code), saving_algorithm),
-    nthreads = workernum
-  )
-})
-names(sobjlist) <- sample_metadata$Code
-
-unlink(qctmpdir, recursive = T)
 } # end else SCT compute
 
-## check elbow plot
+## check elbow plot. Kept as finished drawings, so that the samples do not stay in memory
 
-elbowplots <- lapply(sobjlist, function(sobj){
+elbowplots <- lapply(sample_files, function(sobj_path){
   
-  ElbowPlot(sobj, ndims = 50) + ggtitle(sobj@project.name)
+  sobj <- scDAPP::read_scdapp_object(sobj_path, nthreads = workernum)
+  
+  scDAPP:::.finished_drawing(
+    ElbowPlot(sobj, ndims = 50) + ggtitle(sobj@project.name) +
+      geom_vline(xintercept = pcs_indi, linetype = 'dotted', color = 'red') +
+      theme(plot.title = element_text(size = 8), plot.title.position = 'plot')   # room for long sample names
+  )
   
 })
 
@@ -1716,7 +1648,7 @@ elbowplots <- lapply(sobjlist, function(sobj){
 #patchwork::wrap_plots(elbowplots)
 
 for(i in 1:length(elbowplots)){
-  print(elbowplots[[i]] + geom_vline(xintercept = pcs_indi, linetype = 'dotted', color = 'red'))
+  print(elbowplots[[i]])
 }
 
 
@@ -1754,32 +1686,17 @@ if (!isTRUE(resume_samples)) {
 indimarkerdir <- paste0(outdir_indi, '/individualsample_clustermarkers/')
 
 sampmarkersave <- paste0(indimarkerdir, '/markers-PCs_', pcs_indi, '-res_', res_indi, '/' )
-dir.create(sampmarkersave, recursive = T)
+scDAPP:::.make_dir(sampmarkersave)
 
-# QC temp files are already gone. Park objects on disk so workers do not
-# return Seurat objects over the socket.
-proctmpdir <- paste0(outdir_indi, '/.tmp_individual_preproc/')
-dir.create(proctmpdir, recursive = TRUE)
-for (code in sample_metadata$Code) {
-  scDAPP::write_scdapp_object(
-    sobjlist[[code]],
-    file.path(proctmpdir, code),
-    saving_algorithm = saving_algorithm,
-    nthreads = workernum
-  )
-}
-rm(sobjlist)
-invisible(gc(full = T, reset = F, verbose = F))
-
-cl <- parallel::makeCluster(workernum)
+cl <- scDAPP:::.make_cluster(workernum)
 doParallel::registerDoParallel(cl)
 scDAPP:::.stability_cluster_register_workers(cl)
 
-mlist_individualsamples_clusters <- foreach(code = sample_metadata$Code,
+mlist_individualsamples_clusters <- foreach(code = names(sample_files),
                                             .packages = scDAPP:::.stability_foreach_packages('Seurat'),
                                             .verbose = TRUE) %dopar% {
   scDAPP:::.per_sample_cluster_markers(
-    sobj_path = scDAPP::scdapp_object_path(file.path(proctmpdir, code), saving_algorithm),
+    sobj_path = sample_files[[code]],
     saving_algorithm = saving_algorithm,
     pcs_indi = pcs_indi,
     res_indi = res_indi,
@@ -1791,16 +1708,6 @@ mlist_individualsamples_clusters <- foreach(code = sample_metadata$Code,
 parallel::stopCluster(cl)
 
 names(mlist_individualsamples_clusters) <- sample_metadata$Code
-
-sobjlist <- lapply(sample_metadata$Code, function(code) {
-  scDAPP::read_scdapp_object(
-    scDAPP::scdapp_object_path(file.path(proctmpdir, code), saving_algorithm),
-    nthreads = workernum
-  )
-})
-names(sobjlist) <- sample_metadata$Code
-
-unlink(proctmpdir, recursive = TRUE)
 
 } else {
   # Resume: reload per-sample markers from prior CSV outputs when present
@@ -1817,7 +1724,13 @@ unlink(proctmpdir, recursive = TRUE)
   names(mlist_individualsamples_clusters) <- sample_metadata$Code
 }
 
-if (run_msigdb_celltype_ora && !isTRUE(resume_samples)) {
+# Also in a resumed run, from its saved marker tables. It takes seconds, and its cutoffs may be new.
+.marker_ok <- vapply(
+  mlist_individualsamples_clusters,
+  function(x) is.data.frame(x) && nrow(x) > 0,
+  logical(1)
+)
+if (run_msigdb_celltype_ora && any(.marker_ok)) {
   if (!("clusterProfiler" %in% rownames(utils::installed.packages()))) {
     stop("run_msigdb_celltype_ora is set to TRUE. Please install clusterProfiler first.")
   }
@@ -1829,7 +1742,7 @@ if (run_msigdb_celltype_ora && !isTRUE(resume_samples)) {
     nthreads = workernum
   )
   msigdb_celltype_ora_indi_results <- scDAPP::ORA_cluster_markers_msigdb_celltype_batch_module(
-    marker_results_list = mlist_individualsamples_clusters,
+    marker_results_list = mlist_individualsamples_clusters[.marker_ok],
     pathways = pathways,
     outdir = outdir_indi,
     marker_padj_thres = msigdb_celltype_ora_marker_padj_thres,
@@ -1845,11 +1758,6 @@ if (run_msigdb_celltype_ora && !isTRUE(resume_samples)) {
 }
 
 dir.create(sampmarkersave, recursive = TRUE, showWarnings = FALSE)
-.marker_ok <- vapply(
-  mlist_individualsamples_clusters,
-  function(x) is.data.frame(x) && nrow(x) > 0,
-  logical(1)
-)
 if (any(.marker_ok)) {
   markers_combined <- dplyr::bind_rows(
     mlist_individualsamples_clusters[.marker_ok],
@@ -1952,33 +1860,20 @@ One way to do this is via "label transfer", an integration-based machine learnin
 
 
 
-```{r labeltransfer}
+```{r labeltransfer, results='hide'}
 
 
 # Plotting still needs the marker RDS path and label-transfer outdir on resume
 # (FindTransferAnchors is skipped; cached Seurat objects already have predictions).
 if(use_labeltransfer == T){
   labeltransfer_outdir_indi <- paste0(outdir_indi, '/labeltransfer/')
-  dir.create(labeltransfer_outdir_indi, recursive = T)
+  scDAPP:::.make_dir(labeltransfer_outdir_indi)
   # actually we only need this later. read in at the right time. for now save path
   m_reference_path <- m_reference
 }
 
 
 if(use_labeltransfer == T && !isTRUE(resume_samples)){
-  
-  
-  reference <- scDAPP::read_scdapp_object(refdatapath, nthreads = workernum)
-  
-  
-  ### unfortunately, Seurat does not like underscores in feature names, so we need to replace
-  if( any(grepl('_', reference$Celltype)) ){
-    ct <- reference$Celltype
-    ct <- as.character(ct)
-    ct <- gsub('_', '-', ct)
-    ct <- factor(ct, levels = names(sort(table(ct), decreasing = T)) )
-    reference$Celltype <- ct
-  }
   
   
   # #pre-process the reference data
@@ -1994,129 +1889,25 @@ if(use_labeltransfer == T && !isTRUE(resume_samples)){
   
   ### actually label-transfer ###
   
+  # One worker per sample. Each worker reads the reference once and keeps it for its next samples.
+  cl <- scDAPP:::.make_cluster(min(workernum, length(sample_files)))
+  doParallel::registerDoParallel(cl)
+  scDAPP:::.stability_cluster_register_workers(cl)
   
+  foreach(code = names(sample_files),
+          .packages = scDAPP:::.stability_foreach_packages('Seurat'),
+          .verbose = TRUE) %dopar% {
+    scDAPP:::.per_sample_label_transfer(
+      sobj_path = sample_files[[code]],
+      reference_path = refdatapath,
+      cluster_map_file = paste0(labeltransfer_outdir_indi, '/', code, '/ClusterCelltypeMapping.csv'),
+      verbose = verbose,
+      saving_algorithm = saving_algorithm
+    )
+    NULL
+  }
   
-  sobjlist <- lapply(sobjlist, function(sobj){
-    
-    if(verbose == T){ message('\nLabel transfer for: ',sobj@project.name, '\n') }
-    
-    
-    #get the integration score matrix
-    
-    
-    # if( SeuratLabelTransfer.normalization.method == 'auto' ){
-    #   
-    #   
-    #   if('SCT' %in% names(reference@assays) ){
-    #     SeuratLabelTransfer.normalization.method <- 'SCT'
-    #   } else{
-    #     SeuratLabelTransfer.normalization.method <- 'LogNormalize'
-    #   }
-    #   
-    #   
-    # }
-    SeuratLabelTransfer.normalization.method = 'SCT'
-    
-    anchors <- FindTransferAnchors(reference = reference, query = sobj, normalization.method = SeuratLabelTransfer.normalization.method, verbose = verbose)
-    
-    predictions.assay <- TransferData(anchorset = anchors, 
-                                      refdata = reference$Celltype, 
-                                      prediction.assay = T,
-                                      weight.reduction = sobj[["pca"]], dims = 1:30, verbose = verbose)
-    
-    
-    sobj[["predictions"]] <- predictions.assay
-    
-    
-    #get the top calls for each cell
-    
-    topcalls <- TransferData(anchorset = anchors, refdata = reference$Celltype, prediction.assay = F,
-                             weight.reduction = sobj[["pca"]], dims = 1:30, verbose = verbose)
-    
-    levs <- names( sort(table(topcalls$predicted.id), decreasing = T) )
-    sobj$top_celltype_call_seurat <- factor(topcalls$predicted.id, levels = levs)
-    sobj$top_celltype_call_seurat_score <- topcalls$prediction.score.max
-    
-    #add thresholded score
-    md <- sobj@meta.data
-    md$top_celltype_thresholded <- md$top_celltype_call_seurat
-    md[md$top_celltype_call_seurat_score < 0.3, 'top_celltype_thresholded'] <- NA
-    sobj$top_celltype_thresholded <- md$top_celltype_thresholded
-    
-    
-    
-    
-    ### get cluster-wise labeltransfer max ###
-    #get predmat
-    predmat <- sobj@assays$predictions@data
-    
-    #drop "max"
-    predmat <- predmat[1:(nrow(predmat)-1), ]
-    
-    #for each cluster, get max
-    md <- sobj@meta.data
-    clustname <- 'seurat_clusters'
-    
-    clustmaxlist <- lapply(levels(md[,clustname]), function(clust){
-      clustcells <- rownames( md[md[,clustname] == clust,] )
-      clustpred <- predmat[,colnames(predmat) %in% clustcells,drop=F]
-      
-      clust_avgscores <- Matrix::rowMeans(clustpred)
-      maxscore <- clust_avgscores[which.max(clust_avgscores)]
-      
-      data.frame(cluster = clust, max = names(maxscore), score = maxscore, row.names = NULL)
-      
-    })
-    
-    clustmaxdf <- dplyr::bind_rows(clustmaxlist)
-    
-    
-    #make a label
-    clustmaxdf$label <- paste0( clustmaxdf$max)
-    
-    
-    #uncertainty... if < 0.3, put as NA
-    # if between 0.3 - 0.6, put putative
-    clustmaxdf[clustmaxdf$score < 0.3,'label'] <- NA
-    clustmaxdf[clustmaxdf$score >= 0.3 & clustmaxdf$score < 0.5,'label'] <- paste0( clustmaxdf[clustmaxdf$score >= 0.3 & clustmaxdf$score < 0.5,'label'],
-                                                                                    '_putative')
-    
-    
-    
-    
-    
-    #add to metadata
-    sobj$celltype_cluster_prediction <- sobj$seurat_clusters
-    sobj$celltype_cluster_prediction <- plyr::mapvalues(sobj$celltype_cluster_prediction,
-                                                        from = levels(sobj$celltype_cluster_prediction),
-                                                        to = clustmaxdf$label)
-    
-    
-    #write out cluster-celltype mapping
-    labeltransfer_outdir_indi_code <- paste0(labeltransfer_outdir_indi, '/', sobj@project.name, '/')
-    dir.create(labeltransfer_outdir_indi_code)
-    
-    clustcelltypemapfile <- paste0(labeltransfer_outdir_indi_code, '/ClusterCelltypeMapping.csv')
-    write.csv(x=clustmaxdf,
-              file = clustcelltypemapfile, 
-              row.names = F, quote = F)
-    
-    
-    sobj
-    
-  })
-  
-  
-  
-  
-  rm(reference) #for memory saving
-  
-  
-  # ```
-  
-  invisible(gc(full = T, reset = F, verbose = F))
-  
-  
+  parallel::stopCluster(cl)
   
 }
 
@@ -2127,15 +1918,16 @@ if(use_labeltransfer == T && !isTRUE(resume_samples)){
 
 ```{r resume_save_samples, include=FALSE}
 if (!isTRUE(resume_samples) && exists(".resume_aflist_stash") && exists(".resume_mdlist_stash")) {
-  scDAPP:::.resume_save_samples(
+  sample_files <- scDAPP:::.resume_save_samples(
     outdir = outdir,
-    sobjlist = sobjlist,
+    sample_files = sample_files,
     aflist = .resume_aflist_stash,
     mdlist = .resume_mdlist_stash,
     fingerprint = .resume_fp_samples,
     saving_algorithm = saving_algorithm,
     nthreads = workernum
   )
+  unlink(qctmpdir, recursive = TRUE)
   rm(.resume_aflist_stash, .resume_mdlist_stash)
   invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 }
@@ -2155,7 +1947,7 @@ In each sample, we perform clustering and label transfer. Here we plot the clust
 
 
 #save each as pdf, one per sample...
-dir.create( paste0(outdir_indi, '/individualsample_plots/') , recursive = T)
+scDAPP:::.make_dir(paste0(outdir_indi, '/individualsample_plots/'))
 
 
 #prep summary plots for each sample
@@ -2163,7 +1955,9 @@ dir.create( paste0(outdir_indi, '/individualsample_plots/') , recursive = T)
 # insert QC per cluster plots here?
 # cluster markers
 
-summaryplots_individualsamples <- lapply( sobjlist , function(sobj){
+summaryplots_individualsamples <- lapply( sample_files , function(sobj_path){
+  
+  sobj <- scDAPP::read_scdapp_object(sobj_path, nthreads = workernum)
   
   # set up title
   sampname <- sobj@project.name
@@ -2264,7 +2058,7 @@ summaryplots_individualsamples <- lapply( sobjlist , function(sobj){
                                             show_annotation_name=F)
   #restrict range
   gem[gem>5] <- 5
-  gem[gem<-5] <- -5
+  gem[gem < -5] <- -5
   
   #actual heatmap
   hm <- ComplexHeatmap::Heatmap(gem,
@@ -2289,20 +2083,21 @@ summaryplots_individualsamples <- lapply( sobjlist , function(sobj){
   # invisible(hm <- draw(hm, column_title = sampname))
   
   
-  list(
+  # as finished drawings, because a ggplot would keep the whole sample in memory
+  scDAPP:::.finished_drawings(list(
     d1_a=d1_a,
     # three_d_umap_ingredients = three_d_umap_ingredients,
     
     hm=hm,
     d0=d0
-  )
+  ))
   
 } )
 
 
 #name the list elements, one per sample
 
-names(summaryplots_individualsamples) <- sapply(sobjlist, function(sobj){sobj@project.name}, simplify = T)
+names(summaryplots_individualsamples) <- names(sample_files)
 
 
 
@@ -2335,7 +2130,9 @@ if(use_labeltransfer == T){
   
   ## plots of cell type predictions from label transfer
   
-  ctplots_individualsamples <- lapply( sobjlist, function(sobj){
+  ctplots_individualsamples <- lapply( sample_files, function(sobj_path){
+    
+    sobj <- scDAPP::read_scdapp_object(sobj_path, nthreads = workernum)
     
     #set up title
     sampname <- sobj@project.name
@@ -2394,8 +2191,8 @@ if(use_labeltransfer == T){
     avgs <- head( as.data.frame(avgs) , -1)
     # remove empty prediction rows with all 0s
     avgs <- avgs[Matrix::rowSums(avgs)>0,]
-    #make column titles nicer
-    colnames(avgs) <- gsub('predictions.', 'cluster_', colnames(avgs))
+    #make column titles nicer. Seurat keeps the order of the clusters, and calls them g0, g1, ...
+    colnames(avgs) <- paste0('cluster_', levels(droplevels(Idents(sobj))))
     #format as numeric matrix
     avgs <- as.matrix(avgs)
     ### scale --> this emphasizes diffs between clusters, seems to put related cell types together
@@ -2521,7 +2318,7 @@ if(use_labeltransfer == T){
     
     #restrict range
     gem[gem>5] <- 5
-    gem[gem<-5] <- -5
+    gem[gem < -5] <- -5
     
     
     #actual heatmap
@@ -2640,7 +2437,7 @@ if(use_labeltransfer == T){
     
     
     
-    list(d1_a=d1_a, 
+    scDAPP:::.finished_drawings(list(d1_a=d1_a, 
          hm_ctscores=hm_ctscores,
          dp_ctscores=dp_ctscores,
          hm_refmarkers=hm_refmarkers,
@@ -2655,7 +2452,7 @@ if(use_labeltransfer == T){
          clustmaxdf=clustmaxdf,
          
          ct_plots=ct_plots
-    )
+    ))
     
     
   })
@@ -2663,7 +2460,7 @@ if(use_labeltransfer == T){
   
   #name them with the code names
   
-  names(ctplots_individualsamples) <- sapply(sobjlist, function(sobj){sobj@project.name}, simplify = T)
+  names(ctplots_individualsamples) <- names(sample_files)
   
   #save as PDFs
   
@@ -3198,17 +2995,17 @@ Integration can be contrasted with concatenation (merging without batch correcti
 ```{r integration_prep_and_run, message=F, results='hide', warning=F}
 
 # clean up env before doing this
-rm(ctplotlist, ctplots_individualsamples, elbowplots, m_reference,
+suppressWarnings(rm(ctplotlist, ctplots_individualsamples, elbowplots, m_reference,
    cutoffplots, cutoffs, sampsumplots,
    elbowplots,
    mlist_individualsamples_clusters,
    qc_vln_feature, qc_vln_umi,
-   summaryplots_individualsamples)
+   summaryplots_individualsamples))   # some of them exist only in some runs
 
 invisible(gc(full = T, reset = F, verbose = F))
 
 prep <- scDAPP::prepare_integration_inputs(
-  sobjlist = sobjlist,
+  sobjlist = sample_files,
   sample_metadata = sample_metadata,
   outdir_indi = outdir_indi,
   datadir = if (isTRUE(input_seurat_obj)) NULL else datadir,
@@ -3219,7 +3016,6 @@ prep <- scDAPP::prepare_integration_inputs(
 )
 mdlist <- prep$mdlist
 tmpobjdir <- prep$tmpobjdir
-rm(sobjlist)
 invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 
 int_res <- scDAPP::run_integration(
@@ -3293,7 +3089,7 @@ outdir_int_objects <- paste0(outdir_int, '/data_objects/')
 DefaultAssay(sobjint) <- int_config$plot_assay
 
 intmarkersdir <- paste0(outdir_int, '/markergenes_intclusters/')
-dir.create(intmarkersdir, recursive = TRUE)
+scDAPP:::.make_dir(intmarkersdir)
 intmarkersfile <- paste0(intmarkersdir, '/intmarkers-npc', pcs_int, '-res', res_int, '.csv')
 if (int_config$de_wilcox_assay == "SCT" && "SCT" %in% Seurat::Assays(sobjint)) {
   sobjint <- Seurat::PrepSCTFindMarkers(sobjint)
@@ -3433,6 +3229,7 @@ Reference-sample selection and RISC InPlot diagnostics do not apply to this inte
 ```{r integration_stability_setup, results='hide'}
 # Defaults keep fig.width/fig.height expressions valid when auto tuning is off.
 stab_mod <- NULL
+stability_note <- ''
 stab_dims <- list(
   combinedscore_bar = list(width = 10, height = 8),
   combinedscore_heatmap = list(width = 10, height = 6),
@@ -3464,105 +3261,7 @@ if (!is.null(int_auto_selection)) {
 }
 ```
 
-```{r integration_stability_intro, results='asis', eval=!is.null(stab_mod)}
-.stab_ref_note <- if (identical(int_config$engine, "RISC") &&
-    !is.null(selected_risc_reference) && nzchar(selected_risc_reference)) {
-  sprintf(
-    " Bootstrap replicates used the frozen RISC reference sample **%s**.",
-    selected_risc_reference
-  )
-} else {
-  ""
-}
-.stab_n_pc <- if (isTRUE(.pcs_int_auto)) {
-  length(unique(as.integer(stability_sweep_maxPCs)))
-} else {
-  1L
-}
-.stab_n_res <- if (isTRUE(.res_int_auto)) {
-  length(unique(as.numeric(stability_sweep_res)))
-} else {
-  1L
-}
-cat(sprintf(
-  '
-## Automated integration parameter sweep
-
-When `pcs_int` and/or `res_int` is `"auto"`, the pipeline tests a grid of integration PC counts (`stability_sweep_maxPCs`; %d value(s) here) by Louvain resolutions (`stability_sweep_res`; %d value(s) here). For each combination it first clusters the full integrated dataset (the reference clustering), then draws %d bootstrap replicates, each keeping %s%% of cells, and reclusters those subsets with the same PC count and resolution. Stability is the mean Adjusted Rand Index (ARI) of bootstrap clusterings versus the reference, plus the mean of per-cluster Jaccard overlaps (best-matching bootstrap cluster per reference cluster).
-
-Automatic tuning selected **%d** principal components and Louvain resolution **%s** (parameter id `%s`) by maximizing a combined bootstrap stability score: `0.5 * mean ARI + 0.5 * mean per-cluster Jaccard`. Ranked plots use a short `PCN / res R` label; tables keep the full `PCs_1-N.res_R` id.%s Full tables and PDF copies of these plots are in `%s`.
-
-',
-  .stab_n_pc,
-  .stab_n_res,
-  as.integer(stability_numreps)[1],
-  sprintf("%.0f", 100 * as.numeric(stability_propcells.perrep)[1]),
-  int_auto_selection$pcs_int,
-  int_auto_selection$res_int,
-  stab_mod$selected_params_i,
-  .stab_ref_note,
-  int_auto_selection$sweep_dir
-))
-```
-
-```{r integration_stability_bar, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$combinedscore_bar$width, fig.height=stab_dims$combinedscore_bar$height}
-cat('
-### Cluster stability by parameter combination
-
-This ranked barplot summarizes the combined stability score for every PC × resolution combination tested. Longer bars indicate more reproducible clustering under bootstrap resampling. The highlighted bar is the combination selected for the final integration.
-
-')
-print(stab_mod$plots$combinedscore_bar)
-```
-
-```{r integration_stability_heatmap, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$combinedscore_heatmap$width, fig.height=stab_dims$combinedscore_heatmap$height}
-cat('
-### Stability score across the PC × resolution grid
-
-The same combined score is shown as a heatmap over the sweep grid (resolution on X, PC count on Y). Hotter colors indicate higher stability. An X marks the selected combination so neighboring PC/resolution choices can be compared visually.
-
-')
-print(stab_mod$plots$combinedscore_heatmap)
-```
-
-```{r integration_stability_scatter, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$ari_jaccard_scatter$width, fig.height=stab_dims$ari_jaccard_scatter$height}
-cat('
-### Mean ARI versus mean per-cluster Jaccard
-
-Each point is one parameter combination. The X axis is mean Adjusted Rand Index (ARI) between bootstrap clusterings and the full-data reference clustering; the Y axis is the mean of per-cluster Jaccard overlaps. Points near the upper-right corner are both globally and per-cluster stable. The selected combination is drawn last in red so it remains visible when scores are tightly clustered; the top combinations by combined score are labeled.
-
-')
-print(stab_mod$plots$ari_jaccard_scatter)
-```
-
-```{r integration_stability_bootstrap_ari, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$bootstrap_ari$width, fig.height=stab_dims$bootstrap_ari$height}
-cat('
-### Bootstrap ARI by parameter combination
-
-Boxplots show the distribution of ARI across bootstrap replicates for each parameter combination (ordered by combined score, same as the ranked barplot). Tight, high boxes indicate consistently reproducible assignments; wider boxes indicate more bootstrap-to-bootstrap variability.
-
-')
-print(stab_mod$plots$bootstrap_ari)
-```
-
-```{r integration_stability_nclust, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$nclust_ref$width, fig.height=stab_dims$nclust_ref$height}
-cat('
-### Reference cluster count by parameter combination
-
-Bars show how many clusters the full-data integration produced for each PC × resolution combination. Higher resolution (and sometimes more PCs) typically yield more clusters. Compare this with the stability plots above: very high cluster counts can reduce stability even if they look more granular.
-
-')
-print(stab_mod$plots$nclust_ref)
-```
-
-```{r integration_stability_perclust, results='asis', eval=!is.null(stab_mod), fig.width=stab_dims$perclust_jaccard$width, fig.height=stab_dims$perclust_jaccard$height}
-cat('
-### Per-cluster Jaccard for the selected combination
-
-For the selected parameter combination only, each tile is one reference cluster’s mean Jaccard overlap with its best-matching bootstrap cluster across replicates (values annotated on tiles; color scale fixed from 0 to 1). Values near 1 mean that cluster’s membership is highly reproducible; lower values flag less stable clusters even when the global ARI looks strong.
-
-')
-print(stab_mod$plots$perclust_jaccard)
+```{r, child = if (!is.null(stab_mod)) scDAPP:::.report_section("stability")}
 ```
 
 
@@ -3588,7 +3287,7 @@ invisible(gc(full = T, reset = F, verbose = F))
 #add clusters to each sobjlist object and then save each object
 # shoudl already be created above...
 outdir_indi_seuratobjs <- paste0(outdir_indi, '/processed_Seurat_objects/')
-dir.create(outdir_indi_seuratobjs, recursive = T)
+scDAPP:::.make_dir(outdir_indi_seuratobjs)
 
 predictionmats <- lapply(sample_metadata$Code, function(code){
   
@@ -3721,7 +3420,7 @@ if(use_labeltransfer==T){
   
   #write out cluster-celltype mapping
   labeltransfer_outdir_int <- paste0(outdir_int, '/labeltransfer/')
-  dir.create(labeltransfer_outdir_int)
+  scDAPP:::.make_dir(labeltransfer_outdir_int)
   
   clustcelltypemapfile <- paste0(labeltransfer_outdir_int, '/IntClusterCelltypeMapping.csv')
   write.csv(x=clustmaxdf,
@@ -3738,7 +3437,7 @@ if(use_labeltransfer==T){
 
 
 ## clean up env
-rm(predictionmats, intmd)
+suppressWarnings(rm(predictionmats, intmd))
 
 invisible(gc(full = T, reset = F, verbose = F))
 
@@ -3760,7 +3459,7 @@ scDAPP::write_scdapp_object(
 
 
 ## clean up env
-rm(predictionmats, intmd)
+suppressWarnings(rm(predictionmats, intmd))
 
 invisible(gc(full = T, reset = F, verbose = F))
 
@@ -3779,7 +3478,7 @@ invisible(gc(full = T, reset = F, verbose = F))
 
 #set summaryplot dir
 outdir_int_plots <- paste0(outdir_int, '/integration_summaryplots/')
-dir.create(outdir_int_plots)
+scDAPP:::.make_dir(outdir_int_plots)
 
 
 #first, plot the ref selection stuff: inplot and autoselect (RISC only)
@@ -3804,63 +3503,14 @@ if (int_config$engine == "RISC") {
 ## for each sample get int clusters for alluvial plot
 mdint <- sobjint@meta.data
 
-.mdint_n_samp <- length(unique(as.character(mdint$Code)))
-.mdint_n_cond <- length(unique(as.character(mdint$Condition)))
-.int_split_nrow <- max(1L, as.integer(ceiling(.mdint_n_cond / 2)))
-# Inches for the cells of twt_colored_heatmap, which are at least 5.5 mm high and wide
-.twt_rows <- max(80, 5.5 * nlevels(sobjint$seurat_clusters)) / 25.4
-.twt_samples <- 5.5 * .mdint_n_samp / 25.4
-int_fig <- list(
-  umap = list(width = 8, height = 8),
-  umap_split = list(
-    width = min(16, max(10, 5 * min(2, .mdint_n_cond) + 0.3 * .mdint_n_samp)),
-    height = min(16, max(8, 4.5 * .int_split_nrow + 0.1 * .mdint_n_samp))
-  ),
-  heatmap = list(width = 10, height = 10),
-  ora = list(width = 8, height = 8),
-  vln = list(width = 10, height = 8),
-  alluvial = list(
-    width = min(12, max(8, 0.35 * .mdint_n_samp + 7)),
-    height = min(12, max(6, 4 * .int_split_nrow))
-  ),
-  alluvial_sample = list(width = 7, height = 5.5),
-  twt = list(width = 7, height = max(6, .twt_rows + 2)),
-  # Sample names stand upright below this table, at about 11 letters to an inch
-  twt_sample = list(
-    width = max(7, .twt_samples + 1.5),
-    height = max(6, .twt_rows + max(nchar(as.character(mdint$Code))) / 11 + 1)
-  ),
-  # Heatmaps with one column per sample
-  comparison = list(width = min(14, max(7, 5 + 0.17 * .mdint_n_samp)), height = 9)
-)
+int_fig <- scDAPP:::.report_fig_sizes(mdint, levels(sobjint$seurat_clusters))
 
 
 ## plots of the integrated data
 
-#umap of clusters
+#umaps of conditions, samples and clusters
 clustname <- int_clust_lab
-.dimplot_int <- function(...) {
-  if (int_config$engine == "Seurat") {
-    DimPlot(sobjint, reduction = int_umap_reduction, ...)
-  } else {
-    DimPlot(sobjint, ...)
-  }
-}
-d1_int <- .dimplot_int(label = T, repel = T, group.by = clustname)
-
-#umap of samples
-d2_int <- .dimplot_int(group.by = 'Code', split.by = 'Condition', ncol = 2) +
-  theme(panel.border = element_rect(colour = "black", fill=NA, size=1.1))
-
-#conditions
-dcond <- .dimplot_int(group.by = 'Condition', cols = metadata_colors$Condition)
-
-#split by conditions
-dcond_split <- .dimplot_int(label = T, repel = T,
-                       group.by = clustname,
-                       split.by = 'Condition',
-                       ncol = 2) +
-  theme(panel.border = element_rect(colour = "black", fill=NA, size=1.1))
+umap_plots <- scDAPP:::.umap_plots(sobjint, clustname, int_umap_reduction, metadata_colors)
 
 #heatmap of cluster markers
 
@@ -3939,7 +3589,7 @@ ha_genes <- ComplexHeatmap::rowAnnotation(Cluster = ct_gene, col = list(Cluster 
 
 #restrict range
 gem[gem>5] <- 5
-gem[gem<-5] <- -5
+gem[gem < -5] <- -5
 
 
 
@@ -3961,7 +3611,7 @@ hm_int <- ComplexHeatmap::Heatmap(gem,
                                   cluster_rows = F,
                                   top_annotation = ha_clust,
                                   left_annotation = ha_genes,
-                                  use_raster = F)
+                                  use_raster = T, raster_quality = 3)   # one column per cell: as shapes, a PDF of 40,000 cells has over 10 MB
 
 
 
@@ -4096,10 +3746,10 @@ indi_int_clust_twt_list <- lapply(sample_metadata$Code, function(code){
 names(indi_int_clust_twt_list) <- sample_metadata$Code
 
 
-summaryplots_integrated <- list(dcond=dcond,
-                                d2_int=d2_int,
-                                d1_int=d1_int,
-                                dcond_split=dcond_split,
+summaryplots_integrated <- list(dcond=umap_plots$condition,
+                                d2_int=umap_plots$sample,
+                                d1_int=umap_plots$cluster,
+                                dcond_split=umap_plots$cluster_split,
                                 ap_cond_to_clust=ap_cond_to_clust,
                                 twt_cond_to_clust=twt_cond_to_clust,
                                 ap_samp_to_clust=ap_samp_to_clust,
@@ -4115,7 +3765,7 @@ summaryplots_integrated <- list(dcond=dcond,
 ### save pdfs to a subdir of outdir_int
 outdir_int_plots <- paste0(outdir_int, '/integration_summaryplots/')
 
-dir.create(outdir_int_plots)
+scDAPP:::.make_dir(outdir_int_plots)
 
 pdf(
   paste0(outdir_int_plots, '/summaryplots_integrated.pdf'),
@@ -4136,315 +3786,22 @@ dev.off()
 
 if(use_labeltransfer == T){
   
-  
-  
-  #umap of cell type calls (calculated in individual samples)
-  d3_int <- DimPlot(sobjint, label = T, repel = T, group.by = 'top_celltype_thresholded')
-  
-  #umap showing top cell type call score (calculated in individual samples)
-  d4_int <- FeaturePlot(SetIdent(sobjint, value = 'top_celltype_thresholded', ), label = T, repel = T, features = 'top_celltype_call_seurat_score')
-  
-  
-  #heatmap of the prediction scores per cluster
-  # use scaled values, comparable between clusters
-  # get avgs
-  avgs <- AverageExpression(sobjint, assays = 'predictions', return.seurat = F)
-  #remove max
-  avgs <- head( as.data.frame(avgs) , -1)
-  # remove empty prediction rows with all 0s
-  avgs <- avgs[Matrix::rowSums(avgs)>0,]
-  #make column titles nicer
-  colnames(avgs) <- gsub('predictions.', 'cluster_', colnames(avgs))
-  #format as numeric matrix
-  avgs <- as.matrix(avgs)
-  ### scale --> this emphasizes diffs between clusters, seems to put related cell types together
-  avgs <- t(scale(t(avgs)))
-  #select middle value  for color scale
-  medval <- mean(avgs)
-  #plot it
-  hm_ctscores <- ComplexHeatmap::Heatmap(avgs, 
-                                         name = 'Scaled\nmean prediction\nscores per cluster', 
-                                         column_title = 'Integrated', 
-                                         rect_gp = grid::gpar(col = "white", lwd = 0.5), 
-                                         circlize::colorRamp2(c(min(avgs), medval, max(avgs)), c("blue", "white", "red")))
-  
-  
-  
-  #for dotplot, add dendrogram and row label order
-  # it may throw a warning about drawing plot first etc, 
-  #shouldn't be an issue if we set seed, which we did
-  suppressWarnings(
-    dend <- row_dend(hm_ctscores)
+  label_transfer_plots <- scDAPP:::.label_transfer_plots(
+    sobjint,
+    cluster_map = clustmaxdf,
+    m_reference = scDAPP::read_scdapp_object(m_reference_path, nthreads = 1L),
+    plot_assay = int_config$plot_assay
   )
-  
-  #get ordered row labels for dotplot and other plots
-  suppressWarnings(
-    ct_ordered <- rownames(hm_ctscores@matrix)[ComplexHeatmap::row_order(hm_ctscores)]
-  )
-  
-  
-  nicedend <- ggdendro::ggdendrogram(rev(dend), rotate = T) +   
-    scale_y_reverse(expand = c(0.05, 0))+
-    theme(axis.text.y = element_blank(),
-          axis.text.x = element_blank())
-  
-  dp_ctscores <- DotPlot(sobjint, assay = 'predictions', rev(ct_ordered)) + 
-    coord_flip() + 
-    theme(axis.title.y=element_blank(),
-          axis.text.y =  element_text(hjust = 0),
-          axis.text.x = element_text(size=5) )+
-    scale_color_gradient2(low = 'blue', high = 'red', mid = 'grey')+
-    xlab(label = 'Cluster')+
-    guides(color = guide_colorbar(title = "Scaled Average\nPrediction Score"))
-  
-  
-  dp_ctscores <- patchwork::wrap_plots(list(nicedend, dp_ctscores), widths = c(0.3,1))
-  
-  
-  
-  #get exp of the celltypes
-  rs <- Matrix::rowSums(sobjint@assays$predictions@data)
-  rs <- head( rs , -1)
-  
-  #keep only celltypes that are exp
-  rs <- sort(rs[rs>0], decreasing = T)
-  ct_in <- names(rs)
-  
-  
-  # heatmap of reference markers
-  m_reference <- scDAPP::read_scdapp_object(m_reference_path, nthreads = 1L)
-  
-  #MAKE SURE ONLY POS MARKERS
-  m_reference <- m_reference[m_reference$avg_log2FC > 0,]
-  
-  # add score for sorting
-  m_reference$score <- (m_reference$pct.1 - m_reference$pct.2) * m_reference$avg_log2FC
-  
-  
-  
-  #make sure to remove underscores, since seurat doesn't like it in label transfer feature names
-  m_ref_small <- m_reference
-  
-  
-  
-  lt_ref_levs <- levels(m_ref_small$cluster)
-  lt_ref_levs <- gsub('_', '-', lt_ref_levs)
-  m_ref_small$cluster <- plyr::mapvalues(m_ref_small$cluster, from = levels(m_ref_small$cluster), lt_ref_levs)
-  
-  m_ref_small <- m_ref_small[m_ref_small$gene %in% rownames(sobjint),]
-  m_ref_small <- m_ref_small[m_ref_small$cluster %in% ct_in,]
-  n <- 5
-  top <- m_ref_small %>% group_by(cluster) %>% top_n(n = n, wt = score)
-  
-  genes <- top$gene
-  
-  
-  #scale the relevant genes
-  sobjint <- ScaleData(sobjint, assay = int_config$plot_assay, features = genes, verbose = verbose)
-  
-  #make sure genes are in 
-  # if( any( !(genes %in% rownames(sobjint@assays$SCT@scale.data)) ) ){
-  #   missinggenes <- genes[!(genes %in% rownames(sobjint@assays$SCT@scale.data))]
-  #   sobjint <- GetResidual(sobjint, genes)
-  # }
-  
-  #prep heatmap
-  top <- top[top$gene %in% rownames(sobjint),]
-  gem <- Seurat::GetAssayData(sobjint, assay = int_config$plot_assay, layer = "scale.data")
-  gem <- gem[match(top$gene, rownames(gem)),]
-  
-  #annot for clusters
-  #first order gem by cluster...
-  md <- sobjint@meta.data
-  md <- md[order(md$seurat_clusters),]
-  gem <- gem[,match(rownames(md), colnames(gem))]
-  
-  clust_bc <- setNames(md$seurat_clusters,
-                       nm = colnames(gem)
-  )
-  
-  col_clust <- setNames(scales::hue_pal()(length(levels(sobjint$seurat_clusters))),
-                        nm = levels(sobjint$seurat_clusters))
-  
-  ha_clust <- ComplexHeatmap::HeatmapAnnotation(Cluster = clust_bc, col = list(Cluster = col_clust), show_legend = F)
-  
-  
-  
-  #annot for markers
-  
-  #set genes according to ct_ordered
-  top$cluster <-factor(top$cluster, levels=ct_ordered)
-  top <- top[order(top$cluster),]
-  gem <- gem[match(top$gene, rownames(gem)),]
-  
-  ct_gene <- setNames(top$cluster,
-                      nm=top$gene)
-  coul <- RColorBrewer::brewer.pal(8, "Set2") 
-  coul <- colorRampPalette(coul)(length(unique(top$cluster)))
-  col_gene <- setNames(coul, nm = unique(top$cluster))
-  
-  ha_genes <- ComplexHeatmap::rowAnnotation(Celltype = ct_gene, col = list(Celltype = col_gene),
-                                            show_annotation_name=F)
-  
-  
-  #restrict range
-  gem[gem>5] <- 5
-  gem[gem<-5] <- -5
-  
-  
-  #actual heatmap
-  hm_refmarkers <- ComplexHeatmap::Heatmap(gem,
-                                           # column_title = 'Integrated clusters',
-                                           column_labels = rep('', ncol(gem)),
-                                           row_names_gp = grid::gpar(fontsize = 5),
-                                           column_split = md$seurat_clusters,
-                                           row_split = top$cluster,
-                                           row_title_gp = grid::gpar(fontsize = 5),
-                                           row_gap = unit(0.8, "mm"), 
-                                           column_gap = unit(0.8, "mm"),
-                                           row_title_rot = 0,
-                                           column_title_rot = 45,
-                                           column_title_gp = grid::gpar(fontsize = 7),
-                                           name = 'Scaled\nExpression',
-                                           cluster_columns = F,
-                                           cluster_rows = F,
-                                           top_annotation = ha_clust,
-                                           left_annotation = ha_genes,
-                                           use_raster = F)
-  
-  
-  
-  
-  #try to average the matrix
-  avgl <- lapply(levels(md$seurat_clusters), function(clust){
-    mdc <- md[md$seurat_clusters==clust,]
-    gemc <- gem[,colnames(gem) %in% rownames(mdc)]
-    avg <- matrix(rowMeans(gemc), 
-                  dimnames = list(rownames(gem), clust))
-    avg
-  })
-  avg <- do.call('cbind',avgl)
-  
-  #need to re-prep column annot
-  clust_bc <- factor(str_sort(colnames(avg), numeric = T), levels = str_sort(colnames(avg), numeric = T))
-  
-  col_clust <- setNames(scales::hue_pal()(length(levels(sobjint$seurat_clusters))),
-                        nm = levels(sobjint$seurat_clusters))
-  
-  ha_clust <- ComplexHeatmap::HeatmapAnnotation(Cluster = clust_bc, col = list(Cluster = col_clust))
-  
-  
-  hm_refmarkers_avg <- ComplexHeatmap::Heatmap(avg,
-                                               # column_title = 'Integrated clusters',
-                                               row_names_gp = grid::gpar(fontsize = 6),
-                                               column_names_gp = grid::gpar(fontsize = 6),
-                                               column_split = factor(str_sort(colnames(avg), numeric = T), levels = str_sort(colnames(avg), numeric = T)), 
-                                               column_title_rot = 0,
-                                               column_names_rot = 0, 
-                                               
-                                               row_split = top$cluster,
-                                               row_title_gp = grid::gpar(fontsize = 6),
-                                               row_gap = unit(0.5, "mm"), 
-                                               column_gap = unit(0.5, "mm"),
-                                               row_title_rot = 0,
-                                               name = 'Scaled\nExpression',
-                                               cluster_columns = F,
-                                               cluster_rows = F,
-                                               top_annotation = ha_clust,
-                                               left_annotation = ha_genes,
-                                               use_raster = F)
-  
-  
-  
-  
-  
-  
-  #alluvial plot, int clusters to cell type
-  labelsdf <- mdint[,c('seurat_clusters', 'top_celltype_thresholded')]
-  ap_int_celltypes <- alluvialplot(labelsdf)
-  twt_int_celltypes <- twt_colored_heatmap(labelsdf)
-  
-  
-  
-  
-  
-  # cluster-celltype mapping table; still in mem.
-  # clustmaxdf
-  
-  # cluster-celltypr mapped umap
-  d5 <- DimPlot(sobjint, group.by = 'INT_celltype_cluster_prediction',
-                label = T, repel = T)
-  
-  
-  # vlnplot of score over cluster
-  # one plot per condition?
-  
-  #get celltypes
-  ct_ordered <- rownames(hm_ctscores@matrix)[ComplexHeatmap::row_order(hm_ctscores)]
-  
-  
-  #split samples by condition
-  
-  DefaultAssay(sobjint) <- 'predictions'
-  
-  
-  #make plots of integrated samples
-  ctplots_int <- lapply(ct_ordered, function(ct){
-    
-    
-    vct <- VlnPlot(sobjint, ct, pt.size = 0.1)
-    
-    
-    list(vct=vct)
-    
-    
-    
-    
-  })
-  
-  names(ctplots_int) <- ct_ordered
-  
-  DefaultAssay(sobjint) <- int_config$default_assay
-  
-  
-  
-  
-  summaryplots_integrated_ct <- list(
-    
-    hm_ctscores=hm_ctscores,
-    dp_ctscores=dp_ctscores,
-    
-    hm_refmarkers=hm_refmarkers,
-    hm_refmarkers_avg=hm_refmarkers_avg,
-    
-    
-    
-    d3_int=d3_int,
-    d4_int=d4_int,
-    ap_int_celltypes=ap_int_celltypes,
-    twt_int_celltypes=twt_int_celltypes,
-    
-    clustmaxdf = clustmaxdf,
-    d5=d5,
-    
-    ctplots_int=ctplots_int
-    
-  )
-  
-  
-  
-  
-  
   
   pdf( paste0(labeltransfer_outdir_int, '/LabelTransferSummaryPlots.pdf'), height = 9, width=9 )
   
   
-  for(i in 1:length(summaryplots_integrated_ct) ){
+  for(i in 1:length(label_transfer_plots) ){
     
-    if(names(summaryplots_integrated_ct)[i] == 'clustmaxdf'){
-      print( scDAPP::pdftable(summaryplots_integrated_ct[[i]], title = 'Cluster-Celltype Mapping') )
+    if(names(label_transfer_plots)[i] == 'clustmaxdf'){
+      print( scDAPP::pdftable(label_transfer_plots[[i]], title = 'Cluster-Celltype Mapping') )
     } else{
-      print(summaryplots_integrated_ct[[i]])
+      print(label_transfer_plots[[i]])
     }
     
   }
@@ -4464,44 +3821,7 @@ if(use_labeltransfer == T){
 # Integrated cluster summary plots
 
 
-```{r summaryplots_int_print_umap_cond, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap$width, fig.height=int_fig$umap$height}
-cat('
-## UMAP colored by condition
-
-Here we plot a UMAP of the integrated dataset colored according to the sample’s condition. Overall we expect to observe a good overlap, while some sections may be quite distinct. This can correspond to clusters of cell states or cell types that are present in one sample but absent from another.
-
-')
-print(summaryplots_integrated$dcond)
-```
-
-```{r summaryplots_int_print_umap_split_sample, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap_split$width, fig.height=int_fig$umap_split$height}
-cat('
-## UMAP split by condition and colored by sample
-
-Here, the integrated UMAP is split by condition, with one panel per condition. Cells are colored by sample so biological replicates within a condition can be compared.
-
-')
-print(summaryplots_integrated$d2_int)
-```
-
-```{r summaryplots_int_print_umap_clust, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap$width, fig.height=int_fig$umap$height}
-cat('
-## UMAP colored by integrated clusters
-
-Here we plot the same UMAP but this time colored by the integrated clusters. These clusters are important to characterize, as these are the groups that we will compare one-by-one between conditions.
-
-')
-print(summaryplots_integrated$d1_int)
-```
-
-```{r summaryplots_int_print_umap_split_clust, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap_split$width, fig.height=int_fig$umap_split$height}
-cat('
-## UMAP split by condition and colored by integrated clusters
-
-Here we plot the UMAP split by condition and colored by integrated clusters. This is useful to see compositional differences in which clusters may be enriched or depleted between conditions.
-
-')
-print(summaryplots_integrated$dcond_split)
+```{r, child = scDAPP:::.report_section("umap")}
 ```
 
 ```{r summaryplots_int_print_heatmaps, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$heatmap$width, fig.height=int_fig$heatmap$height}
@@ -4616,280 +3936,8 @@ rm(indi_int_clust_twt_list)
 
 
 
-```{r labeltransfermessage_3, results='asis'}
-
-if(use_labeltransfer == T){
-  
-  
-  
-  text <- '
-
-# Integrated label transfer summary
-
-Above, we explored the integrated clusters. Here, we review the cell type scores from label transfer. The goal is to understand which cell types make up each cluster.
-
-Using label transfer, we can get a score for each cell type in the reference dataset. A high score is a confident match to one reference cell type. A low score is a match of low confidence and may represent a cell type that was not captured in the reference.
-
-Note that we apply a label transfer score cutoff of 0.3. If the cells are below this, they are marked as NA. These may represent cells missing from the reference.
-
-'
-  
-  cat(text)
-  
-}
-
+```{r, child = if (use_labeltransfer == T) scDAPP:::.report_section("label_transfer")}
 ```
-
-
-```{r summaryplots_int_print_celltypes, fig.keep='all', message=FALSE, results='asis', fig.height=10, fig.width=10}
-
-
-if(use_labeltransfer == T){
-  
-  
-  
-  
-  plotlab <- "
-
-
-## Heatmap of cell type label transfer scores with integrated clusters
-
-Here we plot the label transfer scores, which are used to predict cell types from the reference single-cell RNAseq dataset. The values are scaled, allowing easy comparison across clusters.
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$hm_ctscores)
-  
-  
-  
-  plotlab <- "
-
-
-## Dotplot of label transfer cell type scores with integrated clusters
-
-Here we plot the label transfer scores, which are used to predict cell types from the reference single-cell RNAseq dataset. The values are scaled, allowing easy comparison across clusters. It is very similar to the heatmap above.
-
-Dot color is the scaled average prediction score: blue is low, grey is the midpoint, and red is high. Dot size is how many cells in that cluster have a nonzero score. A large dot means the score is widespread; a small dot means few cells have a nonzero score. 
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$dp_ctscores)
-  
-  
-  
-  
-  
-  
-  plotlab <- "
-
-
-## Heatmap of reference cell type markers in integrated data
-
-Here we plot the top 5 markers of cell types as sorted by average log2 fold change, which are derived from the reference dataset. Since these are the top specific markers of each cell type in the reference, their expression pattern should match clusters with a high label transfer score for each given cell type, for example a cluster with high T cell score should express high T cell markers.
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$hm_refmarkers)
-  
-  
-  plotlab <- "
-
-
-## Heatmap of reference cell type markers averaged across clusters
-
-Here we plot the top 5 reference cell type markers by average log2 fold change, this time using the average cluster expression. The markers are derived from the reference dataset. Using averages allows us to easily see which clusters highly or lowly express the reference cell type markers.
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$hm_refmarkers_avg)
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  plotlab <- "
-
-
-## UMAP of Top Scoring Celltype
-
-The top scoring celltype is plotted on the UMAP.
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$d3_int)
-  
-  
-  plotlab <- "
-
-
-## UMAP of label transfer prediction score
-
-The label transfer prediction score is plotted on the UMAP. This is a measure of confidence. Low scoring cells may indicate a new cell in the data that was not present in the reference.
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$d4_int)
-  
-  
-  
-  plotlab <- "
-
-
-## Alluvial plot mapping between Louvain clusters to top celltypes
-
-This alluvial plot maps cluster labels to top celltype labels for each cell. This can be useful to identify general trends of celltype score per cluster.
-
-
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$ap_int_celltypes)
-  
-  
-  
-  
-  plotlab <- "
-
-
-## Two-way table heatmap: integrated clusters vs top celltypes
-
-This heatmap shows the same cluster-to-celltype membership as the alluvial plot above, as cell counts in a matrix colored by within-row proportion.
-
-
-"
-  
-  cat( plotlab )
-  
-  print(summaryplots_integrated_ct$twt_int_celltypes)
-  
-  
-  
-  
-  plotlab <- '
-
-
-## Table showing cluster-celltype mapping
-
-We apply an ad-hoc method to extend the label transfer from individual cells (default) across entire clusters. We do this by taking the average score of each cell type score in the cluster and choosing the max. This can help simplify the analysis and can be less noisy by sharing information across cells, but may also hide intra-cluster variability, such as particular sub-clusters which may correspond to distinct cell sub-types.
-
-We also apply a thresholding approach such that clusters with a max score of less than 0.3 are considered non-transferrable and marked as NA (not applicable). These may reflect clusters of cells which are not in the reference dataset.
-Additionally, clusters with a score between 0.3 - 0.5 are marked with the suffix "_putative" to indicate the somewhat uncertain status. All cluster markers should be carefully inspected and checked for cell type, independently of the label transfer results.
-
-'
-  
-  cat( plotlab )
-  
-  clustmaxprint <- summaryplots_integrated_ct$clustmaxdf
-  clustmaxprint$score <- round(clustmaxprint$score, digits = 5)
-  print(knitr::kable(clustmaxprint))
-  
-  
-  
-  plotlab <- "
-
-
-## UMAP of cluster-celltype mapping
-
-As described above, we extend the label transfer prediction from individual cells to whole clusters in order to denoise and simplify the analysis. Here, rather than plotting the individual cell predictions, we plot the cluster-level predictions.
-
-
-
-"
-  
-  cat( plotlab )
-  
-  
-  print(summaryplots_integrated_ct$d5)
-  
-  
-  
-  
-  
-  #CELLTYPE FEATUREPLOTS
-  
-  plotlab <- "
-
-
-## Reference cell types plotted for integrated data for all cell types
-
-Here we plot a summary panel to analyze the label transfer scores for each cell type in detail. To help identify which cluster strongly matches the cell type, the scores are plotted as Violin Plots.
-
-
-"
-  
-  cat( plotlab )
-  
-  
-  template_int_celltypes <- "
-
-
-### %s
-
-
-"
-  
-  invisible(
-    
-    for( i in c(1:length(summaryplots_integrated_ct$ctplots_int)) ){
-      
-      ct = names(summaryplots_integrated_ct$ctplots_int)[i]
-      
-      cat(sprintf(template_int_celltypes, ct))
-      
-      thisct_plots <- summaryplots_integrated_ct$ctplots_int[[i]]
-      
-      print(thisct_plots$vct)
-      
-      # invisible(lapply(thisct_plots$ctplots_conds, print))
-      
-      
-      
-    }
-    
-  )
-  
-  
-}
-
-```
-
-
-
-# Compositional analysis
-
-Here, we test for differences in the abundance of celltypes (clusters) between conditions. This is referred to as compositional analysis.
-
-If we are comparing two conditions such as treated versus untreated or knockout vs wildtype, one biological effect we can try to test for is the difference in the cell type compositional abundance. The idea that tissue cell type compositions can change in response to biological stimuli has been called "polycreodism" and may reflect particular cell type sensitivity to the perturbation [(Lappalainen & Greally 2017)](https://www.nature.com/articles/nrg.2017.32). For example, it would likely be of interest to note that a knockout or drug completely ablates a certain celltype, reduces another by half, increases another by 25%, and leaves others unchanged. Biologically, these kinds of differences can be explained by various mechanisms, such as differentiation of certain cell types being specifically impaired by a knockout, or specific cell types being particularly sensitive to a drug.
-
-We use the scRNA-seq data to test for differential compositional abundance of each cluster. If replicates are present, we make use of these to test differential abundance across conditions using the "Propeller" method from the R package "speckle" [(Phipson et al 2022)](https://academic.oup.com/bioinformatics/article/38/20/4720/6675456). This method calculates cell proportions for each sample, applies a variance stabilizing transformation, and then compares proportions across conditions via linear regression. It is similar to pseudobulk differential expression analysis in that it takes into account having multiple biological replicate samples for each condition. Specifically, we use the arcsin square root transformation by setting "transform = asin". We picked this test and this transformation based on the results of a benchmarking study comparing compositional analysis methods [(Simmons 2022)](https://www.biorxiv.org/content/10.1101/2022.02.04.479123v1.full). Though Propeller calculates False Discovery Rates (FDR), we define significance using only nominal P value for power reasons.
-
-If replicates are not available, we use an ad-hoc method that relies on the R `prop.test()` function, which is very similar to the chi-squared test (see [this forum discussion](https://stats.stackexchange.com/questions/2391/what-is-the-relationship-between-a-chi-squared-test-and-test-of-equal-proportion)). This works by calculating the proportion of cells in each condition and comparing the proportions. Because there are often thousands of cells being compared, P values can be extremely low. However, this method can result in false-positive conclusions, as the results of 1-vs-1 sample comparisons may not extend to the populations the samples are drawn from. Thus, we advise caution, and interpretation without replicates should be considered as preliminary / pilot data.
 
 
 
@@ -4918,168 +3966,14 @@ rm(comp_result)
 
 
 
-```{r print_compositional,  fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=scDAPP:::.composition_fig_height(globalcomposition$proptab)}
-
-
-plotlab <- '
-## Global cell numbers and proportions
-
-Here we show tables of cell numbers and proportions. These can be used to calculate proportion shifts.
-'
-
-cat(plotlab)
-
-
-
-
-plotlab <- '
-### Table of cell numbers
-
-We display a table of cell numbers for each sample and cluster.
-'
-cat(plotlab)
-cellstab <- as.data.frame.matrix(globalcomposition$cellstab)
-cellstab <- cbind(rownames(cellstab), cellstab)
-colnames(cellstab)[1] <- 'Cluster'
-knitr::kable(cellstab)
-
-
-plotlab <- '
-### Table of cell proportions
-
-We display a table of cell proportions for each sample and cluster. This is calculated by dividing each column by the sample total. We then round to the third digit for display purposes (though the full proportion table is saved in outputs).
-'
-cat(plotlab)
-proptab <- as.data.frame.matrix(globalcomposition$proptab)
-printproptab <- round(proptab, 3)
-printproptab <- cbind(rownames(printproptab), printproptab)
-colnames(printproptab)[1] <- 'Cluster'
-
-knitr::kable(printproptab)
-
-plotlab <- '
-### Heatmap of cell proportions in each sample
-
-Here we display a heatmap-style table of cell proportions for each sample and cluster. It is similar to the table above, but we have turned on hierarchical clustering of the rows, to try to visualize patterns of abundance among the clusters.
-'
-cat(plotlab)
-print(globalcomposition$hmprop)
-
-
-
-plotlab <- '
-## Differential abundance compositional analysis across conditions
-
-Here we summarize differential abundance across conditions as defined in the cross-condition comparisons provided.
-'
-
-cat(plotlab)
-
-if(Pseudobulk_mode == T){
-  plotlab <- '
-Replicates were provided, so we run the propeller test to take into account abundance in each replicate in the cross-condition comparison.
-'
-} else{
-  plotlab <- '
-This analysis was run with the prop.test() function in R to compare overall cell proportions between conditions.
-'
-}
-
-cat(plotlab)
-
-
-
-compslen <- seq_len(nrow(comps))
-
-for(compidx in compslen){
-  
-  lab <- comps$label[compidx]
-  row <- comparisons[[lab]]
-  two_sided <- row$view$two_sided
-  
-  compres_sub <- composition_results[composition_results$label == lab, , drop = FALSE]
-  
-  #get testused
-  comptestused <- ifelse(isTRUE(Pseudobulk_mode),
-                         yes = 'propeller',
-                         no = 'R prop.test()')
-  
-  
-  
-  plotlab <- '
-### %s
-'
-  cat(sprintf(plotlab, lab))
-  
-  
-  ## print heatmap
-  
-  plotlab <- '
-#### Heatmap of compositional analysis results
-
-Here we plot a heatmap of the cell proportions and compositional analysis from the %s analysis.
-
-Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05. %s %s
-
-'
-  cat(sprintf(plotlab, comptestused, scDAPP:::.direction_text(row, 'abundance'),
-              if (two_sided) 'The bars on the right show the mean proportion in each of the two groups.' else 'The bars on the right show the t-statistic.'))
-  if (!is.null(composition_plots[[lab]])) {
-    print(composition_plots[[lab]])
-  } else {
-    cat("\n\nNo composition heatmap was drawn for this comparison.\n\n")
-  }
-  
-  
-  
-  
-  ## print table
-  
-  plotlab <- '
-
-#### Table of compositional analysis results
-
-Here we plot a table of the cell proportions and compositional analysis from the %s analysis. We round to the 3rd digit for display, which can result in low P values being shown as zeros (though the full analysis is saved in the output folder).
-
-Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05. FDR is not used to define significance but is provided for convenience.
-
-%s
-
-'
-  
-  cat(sprintf(plotlab, comptestused, if (two_sided) {
-    'The PropMean columns are the mean cluster proportions in the samples of the two groups that are compared, and PropRatio is the first divided by the second.'
-  } else {
-    'Mean proportions and their ratio are not shown, because this comparison is not between two groups.'
-  }))
-  num_cols <- c(if (two_sided) c("PropMean_c1", "PropMean_c0", "PropRatio"), "Tstatistic", "P.Value", "FDR")
-  print_compres <- compres_sub[, c("cluster", "significant", num_cols), drop = FALSE]
-  if (any(compres_sub$significant)) {
-    print_compres$cluster <- ifelse(print_compres$significant,
-                                    paste0("* ", print_compres$cluster, " *"),
-                                    print_compres$cluster)
-  }
-  print_compres[, num_cols] <- round(print_compres[, num_cols], 3)
-  colnames(print_compres) <- sub("PropMean_c1", paste0("PropMean ", row$view$up), colnames(print_compres), fixed = TRUE)
-  colnames(print_compres) <- sub("PropMean_c0", paste0("PropMean ", row$view$down), colnames(print_compres), fixed = TRUE)
-  print(knitr::kable(print_compres))
-  
-}
-
-
-
-
-### clean up env
-rm(print_compres, compres_sub, composition_results, composition_plots, globalcomposition)
-invisible(gc(full = T, reset = F, verbose = F))
-
+```{r, child = scDAPP:::.report_section("composition")}
 ```
 
 
 
 ```{r milo_da_run, echo=FALSE, results='hide', warning=FALSE, message=FALSE}
 milo_res <- NULL
-milo_fdr_label <- format(milo_spatial_fdr, trim = TRUE, scientific = FALSE)
+milo_error <- NULL
 if (isTRUE(run_MILO) && isTRUE(Pseudobulk_mode)) {
   milo_res <- tryCatch(
     milo_neighbourhood_da_module(
@@ -5096,115 +3990,18 @@ if (isTRUE(run_MILO) && isTRUE(Pseudobulk_mode)) {
       spatial_fdr = milo_spatial_fdr
     ),
     error = function(e) {
-      message("Milo neighborhood DA failed: ", conditionMessage(e))
+      milo_error <<- conditionMessage(e)
+      scDAPP:::.warn("Milo failed: ", milo_error)
       NULL
     }
   )
 }
 ```
 
-```{r milo_da_intro, echo=FALSE, results='asis', warning=FALSE, message=FALSE}
-if (isTRUE(run_MILO)) {
-  cat(sprintf("
-# Neighborhood differential abundance
-
-Several methods can test whether cell states change in abundance between conditions. This section uses one of them, Milo [(Dann et al 2022)](https://www.nature.com/articles/s41587-021-01033-z). It covers the integrated embedding with overlapping neighborhoods, counts cells from each sample in each neighborhood, and tests those counts with a sample-level negative-binomial quasi-likelihood model, the same kind of test used for pseudobulk differential expression. A cell can belong to more than one neighborhood. Because those tests overlap, significance uses the SpatialFDR, a false-discovery rate that gives less weight to a neighborhood when its cells are shared with many other neighborhoods. A neighborhood is called significant when its SpatialFDR is below %s. The graph is built once, on the integrated clustering embedding, and each comparison below is one contrast from the comps table.
-
-", milo_fdr_label))
-  if (!isTRUE(Pseudobulk_mode)) {
-    cat("
-Milo was requested, but this run does not have biological replicates (`Pseudobulk_mode` is FALSE). Neighborhood abundance testing needs replicate samples to estimate dispersion, so it was skipped. The compositional results above use the two-proportion test instead.
-
-")
-  } else if (is.null(milo_res)) {
-    cat("
-Milo did not finish. The message above has the reason. Later sections of the report were still run.
-
-")
-  }
-}
-```
-
-```{r milo_da_size, echo=FALSE, results='asis', warning=FALSE, message=FALSE, fig.width=6.5, fig.height=5, eval=isTRUE(run_MILO) && isTRUE(Pseudobulk_mode) && !is.null(milo_res)}
-info <- milo_res$run_info
-k_note <- if (isTRUE(info$k_capped)) {
-  paste0(
-    " Automatic selection asked for 5 times the number of samples (",
-    info$k_uncapped, "), which is above milo_k_max, so k was capped at ",
-    info$k, "."
-  )
-} else if (isTRUE(info$k_auto)) {
-  " k was set automatically to 5 times the number of samples."
-} else {
-  " k was set by milo_k."
-}
-small_note <- if (info$n_samples_under_5_cells > 0) {
-  paste0(
-    " ", info$n_samples_under_5_cells,
-    " sample(s) have fewer than 5 cells, so some neighborhoods may contain fewer than 5 cells from those samples. k was not reduced to the smallest sample, because neighbors are taken from the whole dataset."
-  )
-} else {
-  ""
-}
-cat(sprintf("
-## Neighborhood size
-
-Each neighborhood is an index cell plus its nearest neighbors on the integrated graph. This histogram shows how many cells fall in each neighborhood. For this run, k = %s and the graph used %s dimensions of the clustering embedding, giving %s neighborhoods across %s cells and %s samples.%s%s Neighborhoods that are much smaller than k are usually at the edge of the embedding. The count matrix and run settings are saved in `differential_abundance_Milo/`.
-
-", info$k, info$d, info$n_nhoods, info$n_cells, info$n_samples, k_note, small_note))
-print(milo_res$size_plot)
-cat("\n\n")
-cat("The full neighborhood-by-sample count matrix is `nhood_counts.csv`. The full cell-overlap table of every neighborhood against the integrated clusters is `nhood_cluster_overlap.csv`. A cell in several neighborhoods is counted once in each, so those totals exceed the number of cells.
-
-")
-```
-
-```{r milo_da_comparisons, echo=FALSE, results='asis', warning=FALSE, message=FALSE, eval=isTRUE(run_MILO) && isTRUE(Pseudobulk_mode) && !is.null(milo_res)}
-milo_child <- system.file("rmd", "milo_comparison_section.Rmd", package = "scDAPP")
-if (!nzchar(milo_child)) {
-  stop("Could not find inst/rmd/milo_comparison_section.Rmd", call. = FALSE)
-}
-for (milo_lab in names(milo_res$comparisons)) {
-  one <- milo_res$comparisons[[milo_lab]]
-  chunk_id <- gsub("[^A-Za-z0-9]+", "_", milo_lab)
-  child_txt <- knitr::knit_expand(milo_child, chunk_id = chunk_id)
-  cat(knitr::knit_child(text = child_txt, envir = environment(), quiet = TRUE))
-}
-rm(milo_res, info, one)
-invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
+```{r, child = scDAPP:::.report_section("milo")}
 ```
 
 
-# Differential expression across conditions
-
-
-Below we summarize the results of cross-condition differential expression (DE) analysis, for example KO vs WT, or disease vs healthy, or drugged vs control. As in single-cell data, we stratify the cross-condition DE by cluster. In other words, using the clusters defined above, we compare KO vs WT in cluster 1, cluster 2, and so on. For these types of analysis, it is recommended to have multiple biological replicates per condition.
-
-If multiple replicates are available, then the best way to take advantage of these is to use a "pseudobulk" strategy. This refers to an approach in which cells from each sample are pooled together, and bulk RNA-seq analysis methods are used to identify DE genes across conditions, as recommended by [Squair et al 2021 Nat Com.](https://www.nature.com/articles/s41467-021-25960-2)
-
-If replicates are not available, it is still possible to compare conditions with a single-cell test. Drawing conclusions from the results of this type of analysis is inherently limited as they constitute "N of 1" experiments, but can be considered as preliminary/pilot data.
-
-
-```{r de_test_used_text, results='asis'}
-
-
-if (isTRUE(Pseudobulk_mode)) {
-  detestused_text <- paste0(
-    "This analysis used ", de_test_phrase, ". ",
-    "First, cells are \"pseudobulked\", or combined, at the cluster level by adding up the gene UMI counts in all cells in each cluster for each replicate. The test is then applied to those sample-level counts."
-  )
-} else {
-  detestused_text <- paste0(
-    "This analysis used ", de_test_phrase, ". ",
-    "The normalized counts of each gene are compared between the cells of the two groups in each cluster."
-  )
-}
-
-
-cat(detestused_text)
-
-
-```
 
 
 
@@ -5231,7 +4028,8 @@ if(Pseudobulk_mode == T){
     crossconditionDE_padj_thres = crossconditionDE_padj_thres,
     crossconditionDE_lfc_thres = crossconditionDE_lfc_thres,
     crossconditionDE_min.pct = crossconditionDE_min.pct,
-    workernum = workernum
+    workernum = workernum,
+    crossconditionDE_min.cells = crossconditionDE_min.cells
   )
   
 } else{
@@ -5262,686 +4060,23 @@ if(Pseudobulk_mode == T){
 
 ``` {r de_prepplots, results='hide', message=FALSE, fig.show='hide', warning=FALSE}
 
-
-
-compslen <- seq_len(nrow(comps))
-compidx = 1 #for testing
-
-
-outdir_DE <- paste0(outdir_int, '/differentialexpression_crosscondition/')
-outdir_DE_plots <- paste0(outdir_DE, '/plots/')
-dir.create(outdir_DE_plots, recursive = T)
-
-
-DEplots_comps <- lapply(compslen, function(compidx){
-  
-  
-  lab <- comps$label[compidx]
-  # The samples that are compared, and the names of the two directions: the two groups, or Down and Up
-  view <- comparisons[[lab]]$view
-  c1 <- view$up
-  c0 <- view$down
-  formula_i <- if ("formula" %in% colnames(de_results)) {
-    unique(as.character(de_results$formula[de_results$label == lab]))[1]
-  } else {
-    "~ Condition"
-  }
-  contrast_i <- if ("contrast" %in% colnames(de_results)) {
-    unique(as.character(de_results$contrast[de_results$label == lab]))[1]
-  } else {
-    ""
-  }
-  
-  message(lab)
-  
-  m_bycluster_crosscondition_de <- scDAPP::de_results_by_cluster(de_results, lab)
-  
-  
-  numdegs <- scDAPP::count_crosscondition_degs(
-    m_bycluster_crosscondition_de,
-    padj_thres = crossconditionDE_padj_thres,
-    lfc_thres = crossconditionDE_lfc_thres,
-    min_pct = crossconditionDE_min.pct,
-    c0 = c0,
-    c1 = c1
-  )
-  
-  #make sure all clusters are shown
-  # make a fake df and replace fake with real res
-  saved_cluster_levels <- paste0('cluster_',levels(sobjint$seurat_clusters))
-  numdegs_all <- data.frame(Cluster = saved_cluster_levels,
-                            c0 = 0, c1 = 0)
-  colnames(numdegs_all) <- c('Cluster', c0, c1)
-  rownames(numdegs_all) <- numdegs_all$Cluster
-  
-  numdegs_all[rownames(numdegs), c0] <- numdegs[, c0]
-  numdegs_all[rownames(numdegs), c1] <- numdegs[, c1]
-  rownames(numdegs_all) <- NULL
-  
-  numdegs_kable <- numdegs_all
-  colnames(numdegs_kable) <- c("Cluster", if (view$two_sided) paste0(c(c0, c1), "_high") else c(c0, c1))
-  
-  deg_count_barplot <- scDAPP::plot_crosscondition_deg_barplot(
-    numdegs = numdegs_all,
-    c0 = c0,
-    c1 = c1,
-    cluster_levels = saved_cluster_levels,
-    title = lab
-  )
-  
-  
-  
-  ### at least one DEG must be present ###
-  # drop = FALSE: one cluster must stay a matrix, and zero clusters must not
-  # enter the loop as 1:0
-  numdegs <- scDAPP:::.clusters_with_significant_degs(numdegs)
-  
-  
-  #for each cluster, get the up/dn DEGs
-  i = 3
-  clustres <- lapply(seq_len(nrow(numdegs)), function(i){
-    
-    clustlab <- rownames(numdegs)[i]
-    m <- scDAPP::filter_significant_de_results(
-      m_bycluster_crosscondition_de[[clustlab]],
-      crossconditionDE_padj_thres,
-      crossconditionDE_lfc_thres,
-      crossconditionDE_min.pct
-    )
-    
-    
-    m$cluster <- clustlab
-    
-    return(m)
-    
-  })
-  
-  names(clustres) <- rownames(numdegs)
-  
-  # clustres <- do.call(rbind, clustres)
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  # ### summary heatmap ###
-  # 
-  # # first make a summary heatmap, top 3 DEGs from each cluster up/dn...
-  # 
-  # top <- lapply(clustres, function(m){
-  #   top <- head( m[m$logFC > 0,,drop=F] , n = 3 ) 
-  #   btm <- tail( m[m$logFC < 0,,drop=F] , n = 3 )
-  #   
-  #   subm <- rbind(top,btm)
-  #   
-  #   return(subm)
-  # })
-  # 
-  # top <- do.call(rbind, top)
-  # rownames( top ) <- NULL
-  # 
-  # 
-  # #to make things easier, remove "cluster_"
-  # top$cluster <- gsub('cluster_', '', top$cluster)
-  # 
-  # 
-  # 
-  # genes <- top$gene_symbol
-  # 
-  # 
-  # #subset for just these conditions
-  # md <- sobjint@meta.data
-  # md <- md[md$Condition %in% c(c1, c0),]
-  # sobjsub <- sobjint[,rownames(md)]
-  # 
-  # #scale the relevant genes
-  # # sobjsub <- ScaleData(sobjsub, features = genes, verbose = verbose)
-  # 
-  # 
-  # # get the gene matrix
-  # # gem <- Seurat::GetAssayData(sobjsub, assay = int_config$de_wilcox_assay, layer = "scale.data")
-  # gem <- Seurat::GetAssayData(sobjsub, assay = int_config$de_wilcox_assay, layer = int_config$de_wilcox_slot)
-  # 
-  # 
-  # #prep heatmap
-  # top <- top[top$gene %in% rownames(sobjsub),]
-  # gem <- gem[match(genes, rownames(gem)),]
-  # 
-  # #as matrix
-  # gem <- as.matrix(gem)
-  # 
-  # 
-  # #annot for clusters
-  # 
-  # 
-  # #first order gem by cluster...
-  # md <- sobjsub@meta.data
-  # md <- md[order(md$seurat_clusters),]
-  # 
-  # #within cluster, order by condition...
-  # mdx <- lapply( unique(md$seurat_clusters) , function(clust){
-  #   mdsub <- md[md$seurat_clusters==clust,]
-  #   
-  #   mdc1 <- mdsub[mdsub$Condition == c1,,drop=F]
-  #   mdc2 <- mdsub[mdsub$Condition == c2,,drop=F]
-  #   
-  #   mdsub <- rbind(mdc1,mdc2)
-  #   return(mdsub)
-  #   
-  # })
-  # md <- do.call(rbind, mdx)
-  # 
-  # #match gem order too
-  # gem <- gem[,match(rownames(md), colnames(gem))]
-  # 
-  # #cluster annot and colors
-  # clust_bc <- setNames(md$seurat_clusters,
-  #                      nm = colnames(gem)
-  # )
-  # col_clust <- setNames(scales::hue_pal()(length(levels(sobjsub$seurat_clusters))),
-  #                       nm = levels(sobjsub$seurat_clusters))
-  # 
-  # #condition annot and colors
-  # cond_bc <- setNames(md$Condition,
-  #                     nm = colnames(gem))
-  # 
-  # #for cond colors, set up color scheme...
-  # set2 <- c("#66C2A5", "#FC8D62", "#8DA0CB", "#E78AC3", "#A6D854", "#FFD92F", "#E5C494", "#B3B3B3")
-  # 
-  # 
-  # set2 <- set2[1:length(unique(sample_metadata$Condition))]
-  # 
-  # col_cond <- setNames(set2,
-  #                      nm = unique(sample_metadata$Condition) )
-  # 
-  # col_cond <- col_cond[names(col_cond) %in% c(c1, c0)]
-  # 
-  # 
-  # 
-  # ha_clust <- ComplexHeatmap::HeatmapAnnotation(Cluster = clust_bc, 
-  #                                               Condition = cond_bc,
-  #                                               
-  #                                               col = list(Cluster = col_clust,
-  #                                                          Condition = col_cond),
-  #                                               show_legend = F)
-  # 
-  # 
-  # 
-  # #annot for markers
-  # #set genes according to ct_ordered
-  # top$cluster <- factor(top$cluster, levels=unique(top$cluster))
-  # 
-  # #condition; can just use +/- lfc
-  # top$Condition <- c1
-  # top[top$logFC < 0, 'Condition'] <- c2
-  # 
-  # 
-  # #match order of genes of gem with stats res
-  # gem <- gem[match(top$gene, rownames(gem)),]
-  # 
-  # 
-  # #set up annot for cluster for genes
-  # ct_gene <- setNames(top$cluster,
-  #                     nm=top$gene_symbol)
-  # col_gene <- col_clust
-  # # col_gene <- col_gene[names(col_gene) %in% top$cluster]
-  # 
-  # #set up annot for condition for genes
-  # cond_gene <- setNames(top$Condition,
-  #                       nm = top$gene_symbol)
-  # col_genecond <- col_cond
-  # 
-  # 
-  # ha_genes <- ComplexHeatmap::rowAnnotation(Cluster = ct_gene,
-  #                                           Condition = cond_gene,
-  #                                           col = list(Cluster = col_gene, Condition = col_genecond),
-  #                                           show_annotation_name=F)
-  # 
-  # 
-  # #restrict range
-  # # gem[gem>5] <- 5
-  # # gem[gem<-5] <- -5
-  # gem <- log1p(gem)
-  # 
-  # pal <- circlize::colorRamp2(c(0,  max(gem)), c("white", "red"))
-  # 
-  # #actual heatmap
-  # hm_DE <- ComplexHeatmap::Heatmap(gem,
-  #                                  # column_title = 'Integrated clusters',
-  #                                  column_labels = rep('', ncol(gem)),
-  #                                  row_names_gp = grid::gpar(fontsize = 5),
-  #                                  column_split = md$seurat_clusters,
-  #                                  row_split = top$cluster,
-  #                                  row_title_gp = grid::gpar(fontsize = 5),
-  #                                  row_gap = unit(0.8, "mm"), 
-  #                                  column_gap = unit(0.8, "mm"),
-  #                                  border_gp = gpar(col = "black", lwd = 0.1),
-  #                                  row_title_rot = 0,
-  #                                  column_title_rot = 45,
-  #                                  column_title_gp = grid::gpar(fontsize = 7), 
-  #                                  col = pal,
-  #                                  name = 'Log1p\nRISC Norm\nCounts',
-  #                                  cluster_columns = F,
-  #                                  cluster_rows = F,
-  #                                  top_annotation = ha_clust,
-  #                                  left_annotation = ha_genes,
-  #                                  use_raster = F)
-  # 
-  # 
-  # 
-  # 
-  # 
-  # 
-  # 
-  # 
-  # 
-  # ### same thing but avg
-  # # ie, avg clust 1 c1, avg clust 1 c2, avg clust 2 c1, avg clust 2 c2, etc...
-  # 
-  # 
-  # md <- sobjsub@meta.data
-  # md$condclust <- paste0( md$seurat_clusters, '_c1')
-  # md[md$Condition == c2,'condclust'] <- paste0( md[md$Condition == c2,'seurat_clusters'], '_c2')
-  # oldlevs <- str_sort(unique(md$condclust), numeric = T)
-  # levs <- oldlevs
-  # levs <- gsub('c1', c1, levs)
-  # levs <- gsub('c2', c2, levs)
-  # md$condclust <- factor(md$condclust, levels = oldlevs)
-  # md$condclust <- plyr::mapvalues(md$condclust, oldlevs, levs)
-  # 
-  # 
-  # sobjsub$condclust <- md$condclust
-  # avg <- AverageExpression(sobjsub, assays = 'RISC', slot = 'data', 
-  #                          features = rownames(gem),
-  #                          group.by = 'condclust')
-  # 
-  # 
-  # avg <- as.matrix(avg[[1]])
-  # 
-  # ## set up avg heatmap, annots etc ##
-  # 
-  # #column annots
-  # #cluster annot and colors
-  # AVGclust_bc <- setNames(str_split_fixed(colnames(avg), '_', 2)[,1],
-  #                         nm = colnames(avg)
-  # )
-  # AVGcol_clust <- setNames(scales::hue_pal()(length(levels(sobjsub$seurat_clusters))),
-  #                          nm = levels(sobjsub$seurat_clusters))
-  # 
-  # #condition annot and colors
-  # AVGcond_bc <- setNames(str_split_fixed(colnames(avg), '_', 2)[,2],
-  #                        nm = colnames(avg))
-  # 
-  # #for cond colors, set up color scheme...
-  # set2 <- c("#66C2A5", "#FC8D62", "#8DA0CB", "#E78AC3", "#A6D854", "#FFD92F", "#E5C494", "#B3B3B3")
-  # 
-  # set2 <- set2[1:length(unique(sample_metadata$Condition))]
-  # 
-  # col_cond <- setNames(set2,
-  #                      nm = unique(sample_metadata$Condition) )
-  # 
-  # col_cond <- col_cond[names(col_cond) %in% c(c1, c0)]
-  # 
-  # 
-  # 
-  # ha_clust <- ComplexHeatmap::HeatmapAnnotation(Cluster = AVGclust_bc, 
-  #                                               Condition = AVGcond_bc,
-  #                                               
-  #                                               col = list(Cluster = AVGcol_clust,
-  #                                                          Condition = col_cond),
-  #                                               show_legend = F)
-  # 
-  # 
-  # 
-  # 
-  # #annot for markers
-  # #set genes according to ct_ordered
-  # # top$cluster <- factor(top$cluster, levels=unique(top$cluster))
-  # 
-  # #condition; can just use +/- lfc
-  # # top$Condition <- c1
-  # # top[top$logFC < 0, 'Condition'] <- c2
-  # 
-  # 
-  # #match order of genes of gem with stats res
-  # avg <- avg[match(top$gene, rownames(avg)),]
-  # 
-  # 
-  # # #set up annot for cluster for genes
-  # # ct_gene <- setNames(top$cluster,
-  # #                     nm=top$gene_symbol)
-  # # col_gene <- col_clust
-  # # # col_gene <- col_gene[names(col_gene) %in% top$cluster]
-  # # 
-  # # #set up annot for condition for genes
-  # # cond_gene <- setNames(top$Condition,
-  # #                       nm = top$gene_symbol)
-  # # col_genecond <- col_cond
-  # # 
-  # # 
-  # # ha_genes <- ComplexHeatmap::rowAnnotation(Cluster = ct_gene,
-  # #                                           Condition = cond_gene,
-  # #                                           col = list(Cluster = col_gene, Condition = col_genecond),
-  # #                                           show_annotation_name=F)
-  # 
-  # 
-  # #restrict range
-  # # gem[gem>5] <- 5
-  # # gem[gem<-5] <- -5
-  # 
-  # avg <- log1p(avg)
-  # 
-  # pal <- circlize::colorRamp2(c(0,  max(avg)), c("white", "red"))
-  # 
-  # #make column order not alphabetic...
-  # colsplit <- colnames(avg)
-  # colsplit <- as.character(colsplit)
-  # colsplit <- str_split_fixed(colsplit, '_', 2)[,1]
-  # colsplit <- factor( colsplit,
-  #                     levels = str_sort(unique(colsplit), numeric = T))
-  # 
-  # #actual heatmap
-  # hm_DE_AVG <- ComplexHeatmap::Heatmap(avg,
-  #                                      # column_title = 'Integrated clusters',
-  #                                      # column_labels = rep('', ncol(gem)),
-  #                                      column_names_gp = grid::gpar(fontsize = 5),
-  #                                      column_names_rot = 45,
-  #                                      row_names_gp = grid::gpar(fontsize = 5),
-  #                                      column_split = colsplit,
-  #                                      row_split = top$cluster,
-  #                                      row_title_gp = grid::gpar(fontsize = 5),
-  #                                      row_gap = unit(0.8, "mm"), 
-  #                                      column_gap = unit(0.8, "mm"),
-  #                                      border_gp = gpar(col = "black", lwd = 0.1),
-  #                                      row_title_rot = 0,
-  #                                      column_title_rot = 45,
-  #                                      column_title_gp = grid::gpar(fontsize = 7), 
-  #                                      col = pal,
-  #                                      name = 'Log1p\nRISC Norm\nCounts',
-  #                                      cluster_columns = F,
-  #                                      cluster_rows = F,
-  #                                      top_annotation = ha_clust,
-  #                                      left_annotation = ha_genes,
-  #                                      use_raster = F)
-  # 
-  # 
-  # 
-  # 
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  
-  ### for each cluster, make a heatmap of the DEGs using single-cell data
-  i=3
-  cluster_de_heatmap_l <- lapply(seq_along(clustres), function(i){
-    
-    
-    #get DEGs
-    m <- clustres[[i]]
-    
-    #sort degs
-    m <- m[order(m$logFC, decreasing = T),]
-    
-    #get cluster name
-    cluster <- names(clustres)[i]
-    
-    message(cluster)
-    
-    #get cluster without "cluster_" prefix
-    cluster_noprefix <- gsub('cluster_', '', cluster)
-    
-    cluster_genes <- scDAPP::select_top_crosscondition_deg_genes(
-      m,
-      n_top = 10L,
-      padj_thres = crossconditionDE_padj_thres,
-      lfc_thres = crossconditionDE_lfc_thres,
-      min_pct = crossconditionDE_min.pct
-    )
-    
-    dp_top_degs <- scDAPP::plot_crosscondition_deg_dotplot(
-      sobj = sobjint,
-      genes = cluster_genes$all,
-      samples = view$samples,
-      c0 = c0,
-      c1 = c1,
-      assay = int_config$de_wilcox_assay,
-      slot = int_config$de_wilcox_slot,
-      title = paste0(lab, ": ", cluster),
-      cluster_id = cluster_noprefix
-    )
-    
-    # Cells in this cluster and comparison. A cluster with DEG rows but no
-    # cells here cannot be drawn (Heatmap rejects a zero-column split).
-    assay_mat <- Seurat::GetAssayData(
-      sobjint,
-      assay = int_config$de_wilcox_assay,
-      layer = int_config$de_wilcox_slot
-    )
-    md <- sobjint@meta.data
-    mdclust <- md[md$seurat_clusters == cluster_noprefix & md$Code %in% view$samples$Code, , drop = FALSE]
-    mdclust$Group <- view$samples$group[match(mdclust$Code, view$samples$Code)]
-    mdclust <- mdclust[order(mdclust$Group), , drop = FALSE]
-    if (!view$two_sided) mdclust <- mdclust[scDAPP:::.cells_to_draw(mdclust$Group), , drop = FALSE]
-    clustcells <- rownames(mdclust)
-    clustcells <- clustcells[clustcells %in% colnames(assay_mat)]
-    mdclust <- mdclust[clustcells, , drop = FALSE]
-
-    genes_hm <- as.character(m$gene_symbol)
-    m_hm <- m[!is.na(genes_hm) & genes_hm %in% rownames(assay_mat), , drop = FALSE]
-
-    hm_de_clust <- NULL
-    if (nrow(m_hm) && length(clustcells)) {
-      mat <- as.matrix(assay_mat[as.character(m_hm$gene_symbol), clustcells, drop = FALSE])
-      rownames(mat) <- make.unique(as.character(m_hm$gene_symbol))
-      mat <- scDAPP:::.prepare_deg_heatmap_matrix(mat)
-      if (!is.null(mat)) {
-        heat_name <- if (ncol(mat) >= 2L) {
-          paste0("Scaled\n", int_config$de_wilcox_assay, "\nValues")
-        } else {
-          paste0(int_config$de_wilcox_assay, "\nValues")
-        }
-        hm_de_clust <- Heatmap(
-          mat,
-          show_column_names = FALSE,
-          cluster_column_slices = FALSE, cluster_columns = FALSE,
-          cluster_row_slices = FALSE, cluster_rows = FALSE,
-          show_row_names = nrow(mat) <= 50,
-          name = heat_name,
-          col = if (ncol(mat) >= 2L) scDAPP:::.colors_around_zero(mat),
-          column_split = if (nlevels(droplevels(mdclust$Group)) > 1L) droplevels(mdclust$Group),
-          column_title_rot = scDAPP:::.group_name_rot(mdclust$Group),
-          row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
-          border_gp = gpar(col = "black", lwd = 1)
-        )
-        pdf(NULL)
-        hm_de_clust <- invisible(
-          draw(
-            hm_de_clust,
-            column_title = scDAPP:::.wrap_title(c(lab, str_to_title(cluster)), 50),
-            row_title = "Log Fold Change Sign"
-          )
-        )
-        dev.off()
-      }
-    }
-
-    hm_de_clust_pb <- NULL
-
-    if (Pseudobulk_mode == F) {
-
-      m <- clustres[[i]]
-      m <- m[order(m$logFC, decreasing = TRUE), ]
-      cluster <- names(clustres)[i]
-      cluster_noprefix <- gsub("cluster_", "", cluster)
-
-      md <- sobjint@meta.data
-      mdclust <- md[md$seurat_clusters == cluster_noprefix, , drop = FALSE]
-      mdclust <- mdclust[mdclust$Condition %in% c(c1, c0), , drop = FALSE]
-      mdclust$Condition <- factor(mdclust$Condition, levels = c(c1, c0))
-      mdclust <- mdclust[order(mdclust$Condition), , drop = FALSE]
-
-      genes_hm <- as.character(m$gene_symbol)
-      m_hm <- m[!is.na(genes_hm) & genes_hm %in% rownames(assay_mat), , drop = FALSE]
-      gene_names <- make.unique(as.character(m_hm$gene_symbol))
-
-      subpmd_avg <- sample_metadata[sample_metadata$Condition %in% c(c1, c0), , drop = FALSE]
-      code_comps_order <- c(
-        subpmd_avg$Code[subpmd_avg$Condition == c1],
-        subpmd_avg$Code[subpmd_avg$Condition == c0]
-      )
-      code_comps_order <- code_comps_order[code_comps_order %in% mdclust$Code]
-
-      if (nrow(m_hm) && length(code_comps_order)) {
-        avg_l <- lapply(code_comps_order, function(code) {
-          codecells <- rownames(mdclust[mdclust$Code == code, , drop = FALSE])
-          codecells <- codecells[codecells %in% colnames(assay_mat)]
-          if (!length(codecells)) return(NULL)
-          avg <- Matrix::rowMeans(
-            assay_mat[as.character(m_hm$gene_symbol), codecells, drop = FALSE]
-          )
-          avgmat <- matrix(avg, ncol = 1)
-          rownames(avgmat) <- gene_names
-          colnames(avgmat) <- code
-          avgmat
-        })
-        avg_l <- avg_l[!vapply(avg_l, is.null, logical(1))]
-        if (length(avg_l)) {
-          avgmat <- do.call(cbind, avg_l)
-          avgmat <- scDAPP:::.prepare_deg_heatmap_matrix(avgmat)
-          if (!is.null(avgmat)) {
-            condition_vector_ordering <- factor(
-              subpmd_avg$Condition[match(colnames(avgmat), subpmd_avg$Code)],
-              levels = c(c1, c0)
-            )
-            heat_name <- if (ncol(avgmat) >= 2L) {
-              paste0("Scaled\nMean\n", int_config$de_wilcox_assay, "\nValues")
-            } else {
-              paste0("Mean\n", int_config$de_wilcox_assay, "\nValues")
-            }
-            hm_de_clust_pb <- Heatmap(
-              avgmat,
-              show_column_names = TRUE,
-              cluster_column_slices = FALSE, cluster_columns = FALSE,
-              cluster_row_slices = FALSE, cluster_rows = FALSE,
-              show_row_names = nrow(avgmat) <= 50,
-              name = heat_name,
-              col = if (ncol(avgmat) >= 2L) scDAPP:::.colors_around_zero(avgmat),
-              column_names_max_height = unit(20, "cm"),
-              column_split = condition_vector_ordering,
-              column_title_rot = scDAPP:::.group_name_rot(condition_vector_ordering),
-              row_split = factor(sign(m_hm$logFC), levels = c(1, -1)),
-              border_gp = gpar(col = "black", lwd = 1)
-            )
-            pdf(NULL)
-            hm_de_clust_pb <- invisible(
-              draw(
-                hm_de_clust_pb,
-                column_title = scDAPP:::.wrap_title(c(lab, str_to_title(cluster)), 50),
-                row_title = "Log Fold Change Sign"
-              )
-            )
-            dev.off()
-          }
-        }
-      }
-    }
-    
-    
-    design_heatmaps <- NULL
-    if (isTRUE(Pseudobulk_mode)) {
-      design_heatmaps <- scDAPP::plot_crosscondition_design_heatmaps(
-        de_table = m,
-        sample_metadata = sample_metadata,
-        formula = formula_i,
-        contrast = contrast_i,
-        label = lab,
-        cluster = cluster,
-        colors = metadata_colors
-      )
-    }
-    
-    return(list(hm_de_clust = hm_de_clust,
-                hm_de_clust_pb = hm_de_clust_pb,
-                dp_top_degs = dp_top_degs,
-                design_heatmaps = design_heatmaps))
-    
-  })
-  
-  
-  
-  names(cluster_de_heatmap_l) <- names(clustres)
-  
-  cluster_de_dotplot_l <- lapply(cluster_de_heatmap_l, `[[`, "dp_top_degs")
-  names(cluster_de_dotplot_l) <- names(clustres)
-  
-  
-  deplotlist <- list(#hm_DE = hm_DE,
-    #hm_DE_AVG = hm_DE_AVG,
-    deg_count_barplot = deg_count_barplot,
-    numdegs_kable = numdegs_kable,
-    cluster_de_heatmap_l = cluster_de_heatmap_l,
-    cluster_de_dotplot_l = cluster_de_dotplot_l)
-  
-  
-  
-  
-  deplotfile <- paste0(outdir_DE_plots, lab, '.pdf')
-  
-  pdf(deplotfile, height = 9, width = 9)
-  
-  # print(deplotlist$hm_DE)
-  # print(deplotlist$hm_DE_AVG)
-    print(deplotlist$deg_count_barplot)
-  for (i in seq_along(deplotlist$cluster_de_heatmap_l)) {
-    cl <- deplotlist$cluster_de_heatmap_l[[i]]
-    if (!is.null(cl$hm_de_clust)) {
-      invisible(print(cl$hm_de_clust))
-    }
-    if (!is.null(cl$hm_de_clust_pb)) {
-      invisible(print(cl$hm_de_clust_pb))
-    }
-    if (!is.null(cl$design_heatmaps)) {
-      invisible(print(cl$design_heatmaps$all))
-      if (!is.null(cl$design_heatmaps$top)) {
-        invisible(print(cl$design_heatmaps$top))
-      }
-    }
-    if (!is.null(cl$dp_top_degs)) {
-      print(cl$dp_top_degs)
-    }
-  }
-  
-  dev.off()
-  
-  return(deplotlist)
-  
-  
-  
-})
-
-
-
-
-names(DEplots_comps) <- comps$labels
+# DEG counts, heatmaps and dot plots of each comparison. Also saved in
+# differentialexpression_crosscondition/plots/
+de_plot_assay <- int_config$de_wilcox_assay
+de_min_cells <- crossconditionDE_min.cells
+DEplots_comps <- scDAPP:::.de_report_plots(
+  sobjint,
+  de_results,
+  resolved_comps,
+  grouping_variable = 'seurat_clusters',
+  cluster_prefix = TRUE,
+  assay = de_plot_assay,
+  slot = int_config$de_wilcox_slot,
+  Pseudobulk_mode = Pseudobulk_mode,
+  thresholds = de_th,
+  colors = metadata_colors,
+  outdir_int = outdir_int
+)
 
 
 ```
@@ -5958,16 +4093,15 @@ names(DEplots_comps) <- comps$labels
 saved_cluster_levels <- levels(sobjint$seurat_clusters)
 
 pwayoutdir <- paste0(outdir_int, '/pathwayanalysis_crosscondition/')
-dir.create(pwayoutdir, recursive = T)
+scDAPP:::.make_dir(pwayoutdir)
 
 #at this point, we no longer need many of the high memory using objects
-rm(sobjint, 
-   ap_cond_to_clust, ap_int_celltypes, ap_samp_to_clust, avg, avgl, ctplots_int,
-   cutoffplots, cutoffs,d1_int, d2_int, d3_int,dcond,dcond_split,dend,dp_ctscores,
-   gem,ha_clust,ha_genes,hm_ctscores,hm_int, hm_refmarkers, hm_refmarkers_avg,
-   intmd, labelsdf, m_integrated_clusters,m_ref_small, m_reference, md,mdint,nicedend,
-   sampsumplots, summaryplots_integrated, summaryplots_integrated_ct, thisct_plots, top,
-   d4_int, ip)
+suppressWarnings(rm(sobjint, 
+   ap_cond_to_clust, ap_samp_to_clust, avg, avgl,
+   cutoffplots, cutoffs, umap_plots, label_transfer_plots,
+   gem,ha_clust,ha_genes,hm_int,
+   intmd, labelsdf, m_integrated_clusters, md, mdint,
+   sampsumplots, summaryplots_integrated, top, ip))   # some of them exist only in some runs
 
 invisible(gc(full = T, reset = F, verbose = F))
 
@@ -5990,6 +4124,7 @@ pways_output_list <- pathwayanalysis_crosscondition_module(
   sample_metadata = sample_metadata,
   # deg.weight = "pval", #this is deprecated now
   comps = comps,
+  pathway_padj_thres = pathway_padj_thres,
   workernum = workernum,
   outdir_int = outdir_int,
   saving_algorithm = saving_algorithm,
@@ -6031,7 +4166,6 @@ if(run_ORA == T){
   )
   
   
-  rm(ora_results)
   
   
 }
@@ -6041,403 +4175,20 @@ if(run_ORA == T){
 
 
 
-```{r print_pwayanalysis_to_html,  fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=int_fig$comparison$height}
-
-
-
-
-#### print out NUMDEGS, NUMDEGS THRESHOLDED, AND PWAY ANALYSIS TO HTML
-
-
-#do this for each comparison
-
-
-compslen <- nrow(comps)
-
-for(compidx in c(1:compslen) ){
-  
-  
-  lab <- comps$label[compidx]
-  row <- comparisons[[lab]]
-  c1 <- row$view$up
-  c0 <- row$view$down
-  direction_text <- scDAPP:::.direction_text(row)
-  
-  # get the deplots
-  deplotlist <- DEplots_comps[[lab]]
-  
-  
-  complab <- "
-
-
-## %s
-
-
-"
-  
-  cat(sprintf(complab, lab))
-  
-  
-  
-  
-  
-  if(Pseudobulk_mode == T){
-    
-    plotlab <- "
-
-
-### Number of significant DEGs across conditions in each cluster
-
-Here we check number of differentially expressed genes (DEGs) after applying some statistical thresholds:
-    
-* Adjusted P value < %s
-
-* Log Fold Change > +/- %s
-
-* Proportion of cells expressing the gene > %s %s
-
-%s
-
-The first count column is genes with a negative log fold change, and the second is genes with a positive one.
-
-Finally, the thresholds above do not affect downstream results from pathway analysis, they are just meant to count the number of DEGs. Downstream usage of DEGs can use these thresholds, or you can choose other appropriate cutoffs.
-
-"
-    
-    cat(sprintf(
-      plotlab,
-      crossconditionDE_padj_thres,
-      crossconditionDE_lfc_thres,
-      crossconditionDE_min.pct,
-      if (row$view$two_sided) paste0('in ', c1, ' (pct.1) if log fold change is positive, or in ', c0, ' (pct.2) if it is negative') else 'in at least one of the groups that are compared (pct.max)',
-      direction_text
-    ))
-    
-  }
-  
-  if(Pseudobulk_mode == F){
-    
-    
-    plotlab <- "
-
-
-### Number of significant DEGs across conditions in each cluster
-
-Here we check number of differentially expressed genes (DEGs) after applying some statistical thresholds:
-    
-* Adjusted P value < %s
-
-* Log Fold Change > +/- %s
-
-%s
-
-The first count column is genes with a negative log fold change, and the second is genes with a positive one.
-
-Finally, the thresholds above do not affect downstream results from pathway analysis, they are just meant to count the number of DEGs. Downstream usage of DEGs can use these thresholds, or you can choose other appropriate cutoffs.
-
-"
-    
-    cat(sprintf(
-      plotlab,
-      crossconditionDE_padj_thres,
-      crossconditionDE_lfc_thres,
-      direction_text
-    ))
-    
-  }
-  
-  print(knitr::kable(deplotlist$numdegs_kable))
-  
-  
-  plotlab <- "
-
-
-### Diverging barplot of DEG counts per cluster
-
-This barplot summarizes the same DEG counts as the table above. Bars extending to the left are genes with a negative log fold change (%s); bars extending to the right are genes with a positive one (%s). All integrated clusters are shown, including those with zero significant DEGs.
-
-
-"
-  
-  cat(sprintf(plotlab, c0, c1))
-  
-  print(deplotlist$deg_count_barplot)
-  
-  
-  
-  #   plotlab <- '
-  # ### Heatmap of top cross-condition DEGs for each cluster
-  # 
-  # Here we plot the top 3 differentially expressed genes across conditions from each cluster.
-  # In other words, in cluster 1, we have the top 3 DEGs from %s and the top 3 DEGs from %s, then the same in cluster 2, so on.
-  # 
-  # 
-  # 
-  # '
-  #   
-  #   cat(sprintf(plotlab, c1, c2))
-  #   
-  #   print(deplotlist$hm_DE)
-  
-  
-  #   ### this is kind of bugged, it prints the plot without making the title a heading...
-  #   cat('\n\n\n')
-  #   
-  #   plotlab <- '
-  # ### Heatmap of top cross-condition DEGs for after averaging each cluster
-  # 
-  # Here we plot the top 3 differentially expressed genes across conditions from each cluster.
-  # This heatmap is similar to the one above, but rather than showing all the cells from each cluster, we show the cluster averages.
-  # In other words, in cluster 1, we have the top 3 DEGs from %s and the top 3 DEGs from %s, then the same in cluster 2, so on.
-  # 
-  # 
-  # 
-  # '
-  #   
-  #   cat(sprintf(plotlab, c1, c2))
-  #   
-  #   print(deplotlist$hm_DE_AVG)
-  
-  
-  
-  
-  
-  
-  
-  cat('\n\n\n')
-  
-  if (isTRUE(Pseudobulk_mode)) {
-    plotlab <- '
-### Per-cluster heatmaps of all DEGs
-
-To ensure the differential expression results are robust, it is helpful to inspect all DEGs by visualizing them in a heatmap. For each cluster, we show the DEGs at the single-cell level and as pseudobulk counts for each sample, annotated by the variables in the model formula.
-
-
-
-'
-  } else {
-    plotlab <- paste0(
-      '
-### Per-cluster heatmaps of all DEGs
-
-To ensure the differential expression results are robust, it is helpful to inspect all DEGs by visualizing them in a heatmap. For each cluster, we show the DEGs at the single-cell level and as the mean of the ',
-      int_config$de_wilcox_assay,
-      ' values for each sample.
-
-
-
-'
-    )
-  }
-  
-  cat(plotlab)
-  if (!length(deplotlist$cluster_de_heatmap_l)) {
-    cat("\n\nNo cluster had significant DEGs in this comparison, so there are no heatmaps.\n\n")
-  }
-  
-  cluster_de_heatmap_l <- deplotlist$cluster_de_heatmap_l
-  cluster_de_dotplot_l <- deplotlist$cluster_de_dotplot_l
-  
-  
-  for (i in seq_along(cluster_de_heatmap_l)) {
-    clust = names(cluster_de_heatmap_l)[i]
-    clust = str_to_title(clust)
-    
-    clustplots <- cluster_de_heatmap_l[[i]]
-    
-    
-    plotlab <- '
-#### %s
-
-
-'
-    
-    cat(sprintf(plotlab, clust))
-    
-    
-    if (!is.null(clustplots[[1]])) {
-      plotlab <- paste0(
-        '
-##### Differentially Expressed Gene Heatmap for all cells in this cluster
-
-Here, we plot all significant DEGs for the cells of this cluster in the samples that are compared. ',
-        if (!row$view$two_sided) 'In large clusters, evenly spaced cells from each group are drawn. ',
-        direction_text,
-        '
-
-
-'
-      )
-      cat(plotlab)
-      print(clustplots[[1]])
-      cat('\n\n\n')
-    }
-
-
-    if (!isTRUE(Pseudobulk_mode) && !is.null(clustplots[[2]])) {
-      plotlab <- paste0(
-        '
-##### Differentially Expressed Gene Heatmap plotted after averaging ',
-        int_config$de_wilcox_assay,
-        ' values for samples for this cluster
-
-Here, we plot all significant DEGs after averaging the ',
-        int_config$de_wilcox_assay,
-        ' values for samples in this cluster. ',
-        direction_text,
-        '
-
-
-'
-      )
-      cat(plotlab)
-      print(clustplots[[2]])
-      cat('\n\n\n')
-    }
-    
-    if (!is.null(clustplots$design_heatmaps)) {
-      plotlab <- '
-##### Pseudobulk heatmap annotated by the model formula
-
-Each column is one sample in the model, including samples that are not part of this comparison. The bars above the heatmap are the variables in the formula, and Condition. The samples are ordered by the variables in the formula. A blocking factor, when the formula has one, is the first sort key. The logFC bar on the left is red when the coefficient is positive and blue when it is negative.
-
-
-'
-      cat(plotlab)
-      print(clustplots$design_heatmaps$all)
-      
-      if (!is.null(clustplots$design_heatmaps$top)) {
-        cat('\n\n\n')
-        plotlab <- '
-##### Top DEGs from the formula heatmap
-
-The heatmap above has more than 50 significant genes, so their names are hidden. This heatmap shows up to 25 genes in each direction, chosen by the smallest P value.
-
-
-'
-        cat(plotlab)
-        print(clustplots$design_heatmaps$top)
-      }
-      
-      cat('\n\n\n')
-    }
-    
-    
-    plotlab <- '
-
-
-##### Top DEG DotPlot by sample (Code)
-
-This dotplot shows the top 10 upregulated and top 10 downregulated significant DEGs for this cluster. Sample Code is on the X axis and genes on the Y axis.
-
-
-'
-    
-    cat(plotlab)
-    
-    if (!is.null(cluster_de_dotplot_l[[i]])) {
-      print(cluster_de_dotplot_l[[i]])
-    }
-    
-    
-    cat('\n\n\n')
-    
-    
-  }
-  
-  rm(cluster_de_heatmap_l, cluster_de_dotplot_l, clustplots)
-
-
-} # close comparisons loop
-
-
+```{r, child = scDAPP:::.report_section("de")}
 ```
 
 
 
-# Pathway analysis
+```{r, child = scDAPP:::.report_section("pathway")}
+```
 
 
-Pathway analysis for the cross-condition analysis is performed for overexpressed and underexpressed genes for each cluster. This is done via Gene Set Enrichment Analysis (GSEA) [(Subramanian et al 2005)](https://www.pnas.org/doi/10.1073/pnas.0506580102).
-
-GSEA is preferred over other pathway analysis such as Fisher tests or chi-square tests because it does not require making arbitrary cutoffs to the number of DEGs and takes into account how strongly differentially expressed each gene may be. For the latter, data-driven gene-specific weight is applied. We use a standard weighting method of -log10(P-value) * sign of Log Fold Change.
-
-The pathways we choose in pathway analysis are derived from the Molecular Signatures Database (MSigDB) where they are sorted by categories, such as Gene Ontology (GO) Biological Process, GO Molecular Function, KEGG, Reactome, etc. These are databases that annotate genes by function or molecular pathway.
+```{r, child = if (isTRUE(run_ORA)) scDAPP:::.report_section("ora")}
+```
 
 
-```{r print_pathway_to_html, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=int_fig$comparison$height}
-
-
-compslen <- nrow(comps)
-
-for(compidx in c(1:compslen) ){
-
-
-  lab <- comps$label[compidx]
-
-  figs <- scDAPP::pathway_comparison_figures(
-    pathway_results = pathway_results,
-    label = lab,
-    de_results = de_results,
-    sample_metadata = sample_metadata,
-    colors = metadata_colors
-  )
-  summplots_cats <- figs$summary
-  score_heats <- figs$heatmaps
-  pathway_analysis_main_nonull <- summplots_cats
-
-  cat(sprintf("\n\n## %s\n\n", lab))
-  cat(scDAPP:::.direction_text(comparisons[[lab]], "expression of the pathway\'s genes"), "\n\n")
-  
-  
-  
-  
-  
-  
-  # One combined summary dot plot per category, then leading-edge heatmaps per cluster.
-  for(i in seq_along(pathway_analysis_main_nonull)){
-
-    cat <- names(pathway_analysis_main_nonull)[i]
-    cat(sprintf("\n\n### %s\n\n", cat))
-
-    summplot <- NULL
-    if (!is.null(summplots_cats)) summplot <- summplots_cats[[cat]]
-    if (is.null(summplot) || !inherits(summplot, "ggplot")) {
-      cat("\n\n#### Summary, no pathways enriched\n\nThis category had no significantly enriched pathways.\n\n")
-    } else {
-      cat("\n\n#### Summary of enriched pathways\n\n")
-      cat("Dot color is the normalized enrichment score. Red is positive and blue is negative. If a category has more than 30 pathway rows, the plot keeps the top 5 per cluster in each direction, and still shows a pathway in every cluster where it was enriched.\n\n")
-      print(summplot)
-    }
-
-    heats <- NULL
-    if (!is.null(score_heats)) heats <- score_heats[[cat]]
-    if (is.null(heats)) heats <- list()
-    heats <- heats[!vapply(heats, is.null, logical(1))]
-    if (!length(heats)) next
-
-    cat("\n\n#### Leading-edge expression by cluster\n\n")
-    cat("Each heatmap is the mean log1p pseudobulk expression of the leading-edge genes for the pathways from the summary plot in that cluster. When the formula is Condition only, the columns are the samples that are compared, split by group. With other formulas they are all samples, annotated by the variables in the formula and Condition. The bar on the left is the normalized enrichment score.\n\n")
-
-    for (clust in names(heats)) {
-      cat(sprintf("\n\n##### %s\n\n", clust))
-      one <- heats[[clust]]
-      print(knitr::kable(one$table))
-      print(one$heatmap)
-      cat("\n\n")
-    }
-
-  } # close category by category for loop
-
-  rm(figs, summplots_cats, score_heats)
-  invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
-
-} # close comparisons loop
-
-
-
-
-
+```{r, child = scDAPP:::.report_section("warnings")}
 ```
 
 

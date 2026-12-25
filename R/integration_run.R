@@ -68,6 +68,7 @@ run_integration <- function(
     stability_outdir <- file.path(outdir_int, "cluster_stability")
   }
 
+  cells <- if (!is.null(mdlist)) .resume_cells_key(mdlist)
   auto_result <- NULL
   if (auto_requested) {
     fp_stab <- .resume_fingerprint_stability(
@@ -82,7 +83,8 @@ run_integration <- function(
       risc_reference = risc_reference,
       RISC_louvain_neighbors = RISC_louvain_neighbors,
       input_seurat_obj = input_seurat_obj,
-      stability_outdir = stability_outdir
+      stability_outdir = stability_outdir,
+      cells = cells
     )
     can_skip_stab <- .resume_can_load(
       "stability",
@@ -98,10 +100,6 @@ run_integration <- function(
       )
       auto_result <- .resume_load_stability_auto_selection(stability_outdir)
     } else {
-      fps <- .resume_read_fingerprints(pipeline_outdir, saving_algorithm)
-      if (!is.null(fps$stability) && !identical(fps$stability, fp_stab)) {
-        .resume_invalidate_stability_rawouts(stability_outdir)
-      }
       .resume_invalidate_from(pipeline_outdir, "stability", saving_algorithm)
       if (is.null(tmpobjdir) && !is.null(outdir_indi)) {
         tmpobjdir <- file.path(outdir_indi, ".tmp_Seurat_objects")
@@ -156,7 +154,8 @@ run_integration <- function(
     res_int = res_int,
     risc_reference = risc_reference,
     RISC_louvain_neighbors = RISC_louvain_neighbors,
-    input_seurat_obj = input_seurat_obj
+    input_seurat_obj = input_seurat_obj,
+    cells = cells
   )
   can_skip_int <- .resume_can_load(
     "integration",
@@ -324,7 +323,8 @@ run_integration <- function(
 #'
 #' Call before \code{run_integration()} from the pipeline Rmd when \code{sobjlist} is in memory.
 #'
-#' @param sobjlist Named list of Seurat objects.
+#' @param sobjlist Seurat objects named with their \code{Code}, or the files of
+#'   such objects, which are then read one at a time.
 #' @param sample_metadata data.frame with Code, Sample, Condition.
 #' @param outdir_indi Individual-sample output directory.
 #' @param datadir Raw h5 root; required only when \code{input_seurat_obj = FALSE}.
@@ -342,7 +342,6 @@ prepare_integration_inputs <- function(
     saving_algorithm = "qs2",
     nthreads = 1L
 ) {
-  sobjlist <- .annotate_sobjlist_for_integration(sobjlist, sample_metadata)
   tmpobjdir <- file.path(outdir_indi, ".tmp_Seurat_objects")
   dir.create(tmpobjdir, recursive = TRUE, showWarnings = FALSE)
 
@@ -353,16 +352,16 @@ prepare_integration_inputs <- function(
     saving_algorithm
   )
 
-  if (isTRUE(input_seurat_obj)) {
-    matlist <- .build_matlist_from_sobjlist(sobjlist, sample_metadata)
-  } else {
-    if (is.null(datadir) || !nzchar(datadir)) {
-      stop("datadir is required when input_seurat_obj is FALSE.", call. = FALSE)
-    }
+  if (!isTRUE(input_seurat_obj) && (is.null(datadir) || !nzchar(datadir))) {
+    stop("datadir is required when input_seurat_obj is FALSE.", call. = FALSE)
   }
 
+  matlist <- list()
   mdlist <- lapply(sample_metadata$Code, function(code) {
-    sobj <- sobjlist[[code]]
+    if (!code %in% names(sobjlist)) stop("No object for the sample ", code, ".", call. = FALSE)
+    sobj <- if (is.character(sobjlist)) read_scdapp_object(sobjlist[[code]], nthreads = nthreads) else sobjlist[[code]]
+    sobj <- .annotate_sobj_for_integration(sobj, sample_metadata[sample_metadata$Code == code, , drop = FALSE])
+    if (isTRUE(input_seurat_obj)) matlist[[code]] <<- Seurat::GetAssayData(sobj, assay = "RNA", layer = "counts")
     write_scdapp_object(
       sobj,
       file.path(tmpobjdir, code),
@@ -373,8 +372,10 @@ prepare_integration_inputs <- function(
   })
   names(mdlist) <- sample_metadata$Code
 
-  if (!isTRUE(input_seurat_obj)) {
-    matlist <- .build_matlist_from_h5_mdlist(mdlist, sample_metadata, datadir)
+  matlist <- if (isTRUE(input_seurat_obj)) {
+    .intersect_matlist_genes(matlist)
+  } else {
+    .build_matlist_from_h5_mdlist(mdlist, sample_metadata, datadir)
   }
   matlist_path <- write_scdapp_object(
     matlist,
@@ -435,15 +436,11 @@ run_risc_integration <- function(
   matlist_path <- find_scdapp_object(matlist_path, saving_algorithm)
   matlist <- read_scdapp_object(matlist_path, nthreads = workernum)
 
-  bigmat <- do.call(cbind, matlist)
-  num_nonzeros <- tabulate(bigmat@i + 1L, nbins = nrow(bigmat))
-  joint_filt_genes <- rownames(bigmat)[num_nonzeros >= 3L]
+  joint_filt_genes <- .genes_in_cells(matlist, min_cells = 3L)
 
   risclist <- lapply(sample_metadata$Code, function(code) {
     md <- mdlist[[code]]
-    mat0 <- matlist[[code]]
-    mat0 <- mat0[rownames(mat0) %in% joint_filt_genes, , drop = FALSE]
-    mat0 <- mat0[match(joint_filt_genes, rownames(mat0)), , drop = FALSE]
+    mat0 <- matlist[[code]][joint_filt_genes, , drop = FALSE]
     coldata0 <- md
     barcodes <- stringr::str_split_fixed(rownames(coldata0), "-", 2)[, 1]
     barcodes <- paste0(coldata0$orig.ident, ".", barcodes)
@@ -453,7 +450,7 @@ run_risc_integration <- function(
   })
   names(risclist) <- sample_metadata$Code
 
-  rm(bigmat, num_nonzeros, joint_filt_genes)
+  rm(matlist, joint_filt_genes)
   invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 
   process0 <- function(obj0) {
@@ -463,7 +460,7 @@ run_risc_integration <- function(
     obj0
   }
 
-  cl <- parallel::makeCluster(workernum)
+  cl <- .make_cluster(workernum)
   doParallel::registerDoParallel(cl)
   risclist <- foreach::foreach(
     dat0 = risclist,
@@ -582,14 +579,18 @@ run_risc_integration <- function(
   invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
 
   data0 <- RISC::scUMAP(data0, npc = eigens, use = "PLS")
-  data0 <- RISC::scCluster(
-    data0,
-    slot = "cell.pls",
-    method = "louvain",
-    npc = eigens,
-    res = config$res_int,
-    neighbor = RISC_louvain_neighbors
-  )
+  if (isTRUE(config$risc_fast)) {
+    data0 <- .risc_fast_cluster(data0, eigens, config$res_int, RISC_louvain_neighbors)
+  } else {
+    data0 <- RISC::scCluster(
+      data0,
+      slot = "cell.pls",
+      method = "louvain",
+      npc = eigens,
+      res = config$res_int,
+      neighbor = RISC_louvain_neighbors
+    )
+  }
 
   data0@coldata$Cluster <- .remap_clusters_by_size(data0@coldata$Cluster)
 
@@ -610,7 +611,8 @@ run_risc_integration <- function(
   }
 
   int_clust_lab <- .integration_cluster_column(config)
-  colnames(md)[ncol(md)] <- int_clust_lab
+  # By name: Cluster is not the last column if the input already had one
+  colnames(md)[colnames(md) == "Cluster"] <- int_clust_lab
 
   risc_assay <- config$integrated_assay
   sobjint <- Seurat::CreateSeuratObject(
@@ -686,16 +688,11 @@ run_risc_integration <- function(
 #' SCTransform merged object with split RNA layers for SCT IntegrateLayers path.
 #' @keywords internal
 .sctransform_merged_split_rna <- function(obj) {
-  sct_args <- list(
-    object = obj,
-    assay = "RNA",
-    verbose = FALSE,
-    vst.flavor = "v2"
-  )
   if (requireNamespace("glmGamPoi", quietly = TRUE)) {
-    sct_args$method <- "glmGamPoi"
+    suppressWarnings(Seurat::SCTransform(obj, assay = "RNA", verbose = FALSE, vst.flavor = "v2", method = "glmGamPoi"))
+  } else {
+    suppressWarnings(Seurat::SCTransform(obj, assay = "RNA", verbose = FALSE, vst.flavor = "v2"))
   }
-  suppressWarnings(do.call(Seurat::SCTransform, sct_args))
 }
 
 #' Merge per-sample RDS from tmpobjdir into one object for Seurat integration.
@@ -741,32 +738,24 @@ run_risc_integration <- function(
   if (config$normalization_method == "SCT") {
     obj <- .sctransform_merged_split_rna(obj)
     obj <- Seurat::RunPCA(obj, assay = "SCT", npcs = npcs, verbose = FALSE)
-    il_args <- list(
-      object = obj,
-      method = integrate_fn,
-      normalization.method = "SCT",
-      orig.reduction = "pca",
-      new.reduction = config$cluster_reduction,
-      dims = dims,
-      k.filter = 200L,
-      verbose = FALSE
-    )
   } else {
     obj <- Seurat::NormalizeData(obj, verbose = FALSE)
     obj <- Seurat::FindVariableFeatures(obj, verbose = FALSE)
     obj <- Seurat::ScaleData(obj, verbose = FALSE)
     obj <- Seurat::RunPCA(obj, npcs = npcs, verbose = FALSE)
-    il_args <- list(
-      object = obj,
-      method = integrate_fn,
-      orig.reduction = "pca",
-      new.reduction = config$cluster_reduction,
-      dims = dims,
-      k.filter = 200L,
-      verbose = FALSE
-    )
   }
-  do.call(Seurat::IntegrateLayers, il_args)
+  # Not through do.call(): that puts the whole object into the call, and with SCT Seurat turns the calls
+  # into text, which takes minutes to hours.
+  Seurat::IntegrateLayers(
+    object = obj,
+    method = integrate_fn,
+    normalization.method = if (config$normalization_method == "SCT") "SCT" else "LogNormalize",
+    orig.reduction = "pca",
+    new.reduction = config$cluster_reduction,
+    dims = dims,
+    k.filter = 200L,
+    verbose = FALSE
+  )
 }
 
 #' Louvain cluster and UMAP on batch-corrected reduction after IntegrateLayers.

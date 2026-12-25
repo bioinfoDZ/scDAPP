@@ -56,6 +56,10 @@
   list(k = k, uncapped = k, capped = FALSE, auto = FALSE)
 }
 
+# Share of cells sampled as the starting points of neighborhoods. miloR's guide suggests 0.1 below
+# 30,000 cells, and 0.05 for larger datasets, which gives fewer tests and is faster.
+.milo_prop <- function(n_cells) if (n_cells < 30000) 0.1 else 0.05
+
 # Paired models gave wrong results in every miloR release up to 2.11.0. The fix has no version number of
 # its own (MarioniLab/miloR#386, merged 15 December 2026), but it added this argument.
 .milo_can_pair <- function() {
@@ -80,7 +84,7 @@
   if (is.null(run_milo)) run_milo <- isTRUE(Pseudobulk_mode)
   if (!isTRUE(run_milo)) return(FALSE)
   if (!isTRUE(Pseudobulk_mode)) {
-    warning("Milo is skipped when Pseudobulk_mode is FALSE.", call. = FALSE)
+    .warn("Milo is skipped when Pseudobulk_mode is FALSE.", call. = FALSE)
     return(FALSE)
   }
   problem <- tryCatch({
@@ -90,7 +94,7 @@
   }, error = conditionMessage)
   if (is.null(problem)) return(TRUE)
   if (asked) stop(problem, call. = FALSE)
-  warning("Milo is skipped. ", problem, call. = FALSE)
+  .warn("Milo is skipped. ", problem, call. = FALSE)
   FALSE
 }
 
@@ -193,26 +197,35 @@
   invisible(path)
 }
 
-.milo_overlap_long <- function(milo, grouping_variable) {
-  nh <- miloR::nhoods(milo)
-  cl <- as.character(SummarizedExperiment::colData(milo)[[grouping_variable]])
-  parts <- vector("list", ncol(nh))
-  for (j in seq_len(ncol(nh))) {
-    cells_j <- which(nh[, j] != 0)
-    if (!length(cells_j)) next
-    tab <- table(cl[cells_j])
-    parts[[j]] <- data.frame(
-      Nhood = j,
-      cluster = names(tab),
-      n_cells = as.integer(tab),
-      stringsAsFactors = FALSE
-    )
-  }
-  parts <- parts[lengths(parts) > 0]
-  if (!length(parts)) {
-    return(data.frame(Nhood = integer(), cluster = character(), n_cells = integer()))
-  }
-  do.call(rbind, parts)
+# Cells of each cluster in each neighbourhood (clusters x neighbourhoods), and the most frequent cluster of
+# each neighbourhood with its share. The same as miloR::annotateNhoods(), for all of them at once.
+.milo_nhood_clusters <- function(milo, grouping_variable) {
+  clusters <- SummarizedExperiment::colData(milo)[[grouping_variable]]
+  if (!is.factor(clusters)) clusters <- factor(clusters, levels = unique(clusters))
+  known <- which(!is.na(clusters))
+  cells <- Matrix::sparseMatrix(
+    i = as.integer(clusters)[known], j = known, x = 1,
+    dims = c(nlevels(clusters), length(clusters)), dimnames = list(levels(clusters), NULL)
+  )
+  counts <- as.matrix(cells %*% ((miloR::nhoods(milo) != 0) * 1))
+  top <- max.col(t(counts), ties.method = "first")
+  list(
+    counts = counts,
+    cluster = levels(clusters)[top],
+    fraction = counts[cbind(top, seq_along(top))] / colSums(counts)
+  )
+}
+
+# The same counts as a table, without the zeros.
+.milo_overlap_long <- function(counts) {
+  counts <- counts[sort(rownames(counts)), , drop = FALSE]
+  at <- which(counts > 0, arr.ind = TRUE)
+  data.frame(
+    Nhood = unname(at[, 2]),
+    cluster = rownames(counts)[at[, 1]],
+    n_cells = as.integer(counts[at]),
+    stringsAsFactors = FALSE
+  )
 }
 
 .milo_top_labels <- function(milo, grouping_variable, nhood_ids) {
@@ -339,11 +352,11 @@
   }, error = function(e) e)
   if (inherits(paired, "error")) {
     note <- paste0("Milo's paired model failed (", conditionMessage(paired), "), so this comparison ignores ", pairing, ".")
-    warning(note, call. = FALSE)
+    .warn(note, call. = FALSE)
     return(c(unpaired(), pairing_status = "fixed_fallback", pairing_note = note))
   }
   few <- nrow(samples) < 60L
-  if (few) warning("Milo's paired model has ", nrow(samples), " samples. Its estimates can be unstable below 60.", call. = FALSE)
+  if (few) .warn("Milo's paired model has ", nrow(samples), " samples. Its estimates can be unstable below 60.", call. = FALSE)
   list(
     raw = paired, model_contrast = "paired", pairing_status = "glmm",
     pairing_note = paste0(
@@ -415,28 +428,18 @@
   set.seed(as.integer(seed)[1])
   milo <- miloR::Milo(sce)
   milo <- miloR::buildGraph(milo, k = k, d = d_use, reduced.dim = "PCA")
+  prop <- .milo_prop(length(cells))
   milo <- miloR::makeNhoods(
-    milo, prop = 0.1, k = k, d = d_use, refined = TRUE,
+    milo, prop = prop, k = k, d = d_use, refined = TRUE,
     reduced_dims = "PCA", refinement_scheme = "reduced_dim"
   )
   meta <- as.data.frame(SummarizedExperiment::colData(milo))
   rownames(meta) <- colnames(milo)
   milo <- miloR::countCells(milo, samples = "Code", meta.data = meta)
-  dist_try <- tryCatch(
-    miloR::calcNhoodDistance(milo, d = d_use, reduced.dim = "PCA"),
-    error = function(e) e
-  )
-  if (inherits(dist_try, "error")) {
-    warning(
-      "calcNhoodDistance failed (", conditionMessage(dist_try),
-      "). Spatial FDR uses graph-overlap, which does not need those distances.",
-      call. = FALSE
-    )
-  } else {
-    milo <- dist_try
-  }
+  # calcNhoodDistance() is not needed: the SpatialFDR here is weighted by the cells that neighbourhoods
+  # share (graph-overlap), not by distances. It would take more than half of the time on large data.
   milo <- miloR::buildNhoodGraph(milo)
-  list(milo = milo, d_use = d_use)
+  list(milo = milo, d_use = d_use, prop = prop)
 }
 
 #' Neighbourhood differential abundance with Milo
@@ -447,7 +450,9 @@
 #' built once and reused for every comparison.
 #'
 #' Automatic \code{milo_k} is \code{min(5 * n_samples, milo_k_max, n_cells - 1)}.
-#' An integer \code{milo_k} replaces that value. Formulas with \code{(1|var)} are
+#' An integer \code{milo_k} replaces that value. Neighbourhoods start from a
+#' random 10% of the cells, or 5% from 30,000 cells on, as the miloR guide
+#' suggests. Formulas with \code{(1|var)} are
 #' fit with Milo's mixed model and \code{force = TRUE}, which needs a miloR with
 #' the paired-model fix of December 2026. If that model errors, the fit is
 #' repeated without \code{(1|var)} and a warning is issued. Log fold changes are
@@ -472,6 +477,8 @@
 #'   (tables, alluvial, two-way heatmap). Default 20. Ranked by SpatialFDR,
 #'   then absolute log fold change.
 #' @param seed Random seed for neighbourhood sampling. Default 1.
+#' @param group_label What the groups in \code{grouping_variable} are called on the
+#'   axes of the plots.
 #'
 #' @return A list with \code{run_info}, \code{size_plot}, \code{nhood_counts},
 #'   \code{overlap}, \code{outdir}, and \code{comparisons} (named by comps label).
@@ -492,7 +499,8 @@ milo_neighbourhood_da_module <- function(
     milo_k_max = 100L,
     spatial_fdr = 0.1,
     n_report = 20L,
-    seed = 1L
+    seed = 1L,
+    group_label = "Integrated cluster"
 ) {
   .milo_require()
   if (missing(cluster_reduction) || missing(umap_reduction)) {
@@ -513,7 +521,7 @@ milo_neighbourhood_da_module <- function(
   k_info <- .milo_resolve_k(milo_k, milo_k_max, n_samples, n_cells)
   n_small <- sum(sample_n < 5L)
   if (n_small > 0L) {
-    warning(
+    .warn(
       n_small, " sample(s) have fewer than 5 cells. ",
       "Neighbourhoods may contain fewer than 5 cells from those samples. ",
       "k is not reduced to the smallest sample.",
@@ -521,7 +529,7 @@ milo_neighbourhood_da_module <- function(
     )
   }
   if (isTRUE(k_info$capped)) {
-    warning(
+    .warn(
       "Automatic Milo k was capped at ", k_info$k,
       " (5 * n_samples = ", k_info$uncapped,
       ", milo_k_max = ", as.integer(milo_k_max), "). ",
@@ -546,6 +554,7 @@ milo_neighbourhood_da_module <- function(
     k_auto = k_info$auto,
     milo_k_max = as.integer(milo_k_max),
     d = built$d_use,
+    prop = built$prop,
     n_cells = n_cells,
     n_samples = n_samples,
     n_nhoods = n_nhoods,
@@ -565,7 +574,8 @@ milo_neighbourhood_da_module <- function(
   nhood_counts <- cbind(Nhood = seq_len(nrow(nhood_counts)), nhood_counts)
   utils::write.csv(nhood_counts, file.path(outdir, "nhood_counts.csv"), row.names = FALSE)
 
-  overlap <- .milo_overlap_long(milo, grouping_variable)
+  nhood_clusters <- .milo_nhood_clusters(milo, grouping_variable)
+  overlap <- .milo_overlap_long(nhood_clusters$counts)
   utils::write.csv(overlap, file.path(outdir, "nhood_cluster_overlap.csv"), row.names = FALSE)
 
   counts_mat <- miloR::nhoodCounts(milo)
@@ -594,7 +604,8 @@ milo_neighbourhood_da_module <- function(
         raw <- raw[order(as.integer(raw$Nhood)), , drop = FALSE]
         rownames(raw) <- NULL
       }
-      raw <- miloR::annotateNhoods(milo, raw, coldata_col = grouping_variable)
+      raw[[grouping_variable]] <- nhood_clusters$cluster
+      raw[[paste0(grouping_variable, "_fraction")]] <- nhood_clusters$fraction
       da <- .milo_standardize_da(raw, grouping_variable)
       sizes <- Matrix::colSums(miloR::nhoods(milo))
       da$n_cells <- as.integer(sizes[da$Nhood])
@@ -633,7 +644,7 @@ milo_neighbourhood_da_module <- function(
         miloR::plotDAbeeswarm(da_plot, group.by = "cluster", alpha = spatial_fdr) +
           .milo_lfc_color_scale() +
           ggplot2::labs(
-            x = "Integrated cluster",
+            x = group_label,
             y = "Log fold change",
             title = lab_title
           ) +
@@ -641,7 +652,7 @@ milo_neighbourhood_da_module <- function(
             color = ggplot2::guide_colorbar(title = "Log fold change")
           ),
         error = function(e) {
-          warning("Beeswarm failed for ", lab, ": ", conditionMessage(e), call. = FALSE)
+          .warn("Beeswarm failed for ", lab, ": ", conditionMessage(e), call. = FALSE)
           ggplot2::ggplot(
             da_plot,
             ggplot2::aes(x = logFC, y = cluster, color = logFC)
@@ -650,15 +661,14 @@ milo_neighbourhood_da_module <- function(
             .milo_lfc_color_scale() +
             ggplot2::labs(
               x = "Log fold change",
-              y = "Integrated cluster",
+              y = group_label,
               title = lab_title
             ) +
             ggplot2::theme_classic()
         }
       )
-      milo_plot <- miloR::buildNhoodGraph(milo)
       # Milo's own colors for this graph are the other way round: blue for an increase
-      graph <- miloR::plotNhoodGraphDA(milo_plot, da_plot, alpha = spatial_fdr) +
+      graph <- miloR::plotNhoodGraphDA(milo, da_plot, alpha = spatial_fdr) +
         .milo_lfc_color_scale("fill") +
         ggplot2::ggtitle(lab_title)
       ma <- miloR::plotNhoodMA(da_plot, alpha = spatial_fdr) +
@@ -710,7 +720,7 @@ milo_neighbourhood_da_module <- function(
         outdir = comp_dir
       ))
     }, error = function(e) {
-      warning("Skipping Milo comparison '", lab, "': ", conditionMessage(e), call. = FALSE)
+      .warn("Skipping Milo comparison '", lab, "': ", conditionMessage(e), call. = FALSE)
       c(direction, list(
         skipped = TRUE,
         skip_reason = conditionMessage(e),

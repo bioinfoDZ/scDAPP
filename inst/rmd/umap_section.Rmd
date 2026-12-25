@@ -1,0 +1,41 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). Needs umap_plots, int_fig and cluster_word. -->
+
+```{r summaryplots_int_print_umap_cond, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap$width, fig.height=int_fig$umap$height}
+scDAPP:::.say('
+## UMAP colored by condition
+
+Here we plot a UMAP of the integrated dataset colored according to the sample’s condition. Overall we expect to observe a good overlap, while some sections may be quite distinct. This can correspond to clusters of cell states or cell types that are present in one sample but absent from another.
+
+', cluster_word)
+print(umap_plots$condition)
+```
+
+```{r summaryplots_int_print_umap_split_sample, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap_split$width, fig.height=int_fig$umap_split$height}
+scDAPP:::.say('
+## UMAP split by condition and colored by sample
+
+Here, the integrated UMAP is split by condition, with one panel per condition. Cells are colored by sample so biological replicates within a condition can be compared.
+
+', cluster_word)
+print(umap_plots$sample)
+```
+
+```{r summaryplots_int_print_umap_clust, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap$width, fig.height=int_fig$umap$height}
+scDAPP:::.say('
+## UMAP colored by integrated clusters
+
+Here we plot the same UMAP but this time colored by the integrated clusters. These clusters are important to characterize, as these are the groups that we will compare one-by-one between conditions.
+
+', cluster_word)
+print(umap_plots$cluster)
+```
+
+```{r summaryplots_int_print_umap_split_clust, fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$umap_split$width, fig.height=int_fig$umap_split$height}
+scDAPP:::.say('
+## UMAP split by condition and colored by integrated clusters
+
+Here we plot the UMAP split by condition and colored by integrated clusters. This is useful to see compositional differences in which clusters may be enriched or depleted between conditions.
+
+', cluster_word)
+print(umap_plots$cluster_split)
+```

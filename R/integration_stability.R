@@ -399,24 +399,29 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       input_seurat_obj = input_seurat_obj
     )
   }
-  bigmat <- do.call(cbind, matlist)
-  num_nonzeros <- tabulate(bigmat@i + 1L, nbins = nrow(bigmat))
-  joint_filt_genes <- rownames(bigmat)[num_nonzeros >= 3L]
+  joint_filt_genes <- .genes_in_cells(matlist, min_cells = 3L)
 
-  risclist <- lapply(sample_metadata$Code, function(code) {
+  process0 <- function(obj0) {
+    obj0 <- RISC::scFilter(obj0, min.UMI = 0, max.UMI = Inf, min.gene = 0, min.cell = 0, is.filter = FALSE)
+    obj0 <- RISC::scNormalize(obj0, ncore = 1)
+    obj0 <- RISC::scDisperse(obj0)
+    obj0
+  }
+  in_parallel <- risc_ncore > 1L && length(matlist) > 1L
+
+  risclist <- lapply(as.character(sample_metadata$Code), function(code) {
     md <- mdlist[[code]]
     if (!is.null(cells_by_sample)) {
-      code_chr <- as.character(code)
-      if (!code_chr %in% names(cells_by_sample)) {
+      if (!code %in% names(cells_by_sample)) {
         return(NULL)
       }
-      md <- .stability_filter_sample_metadata(md, cells_by_sample[[code_chr]])
+      md <- .stability_filter_sample_metadata(md, cells_by_sample[[code]])
     } else if (!is.null(cell_rownames)) {
       md <- .stability_filter_sample_metadata(md, cell_rownames)
     }
     mat0 <- matlist[[code]]
-    mat0 <- mat0[rownames(mat0) %in% joint_filt_genes, , drop = FALSE]
-    mat0 <- mat0[match(joint_filt_genes, rownames(mat0)), , drop = FALSE]
+    matlist[[code]] <<- NULL   # the counts of a sample are not needed after its RISC object is made
+    mat0 <- mat0[joint_filt_genes, , drop = FALSE]
     if (nrow(md) == 0L || ncol(mat0) < 1L) {
       return(NULL)
     }
@@ -432,7 +437,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     barcodes <- paste0(coldata0$orig.ident, ".", barcodes)
     coldata0 <- cbind(barcodes, coldata0)
     rowdata0 <- data.frame(Symbol = rownames(mat0), row.names = rownames(mat0))
-    RISC::readsc(mat0, coldata0, rowdata0, is.filter = FALSE)
+    obj0 <- RISC::readsc(mat0, coldata0, rowdata0, is.filter = FALSE)
+    if (in_parallel) obj0 else process0(obj0)
   })
   keep <- !vapply(risclist, is.null, logical(1))
   if (sum(keep) < 2L) {
@@ -441,27 +447,22 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
   risclist <- risclist[keep]
   sample_metadata <- sample_metadata[keep, , drop = FALSE]
 
-  process0 <- function(obj0) {
-    obj0 <- RISC::scFilter(obj0, min.UMI = 0, max.UMI = Inf, min.gene = 0, min.cell = 0, is.filter = FALSE)
-    obj0 <- RISC::scNormalize(obj0, ncore = 1)
-    obj0 <- RISC::scDisperse(obj0)
-    obj0
-  }
-
-  if (risc_ncore > 1L && length(risclist) > 1L) {
-    cl <- parallel::makeCluster(min(risc_ncore, length(risclist)))
+  if (in_parallel) {
+    cl <- .make_cluster(min(risc_ncore, length(risclist)))
     doParallel::registerDoParallel(cl)
     risclist <- foreach::foreach(
       dat0 = risclist,
       .packages = c("RISC")
     ) %dopar% process0(dat0)
     parallel::stopCluster(cl)
-  } else {
-    risclist <- lapply(risclist, process0)
   }
   names(risclist) <- sample_metadata$Code
   risclist
 }
+
+# Cell ids to match a bootstrap to the full data: the sample and the original barcode, because a barcode can
+# be in several samples. The names of integrated RISC cells depend on the reference sample.
+.risc_stability_cell_ids <- function(md) paste(md$Code, .original_cell_ids(md), sep = "_")
 
 #' Look up a frozen RISC reference in a (possibly subset) risclist.
 #'
@@ -572,6 +573,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         svd_nv = if (is.null(risc_svd_nv)) max(scDAPP:::.stability_pcs_values_from_paramfield(params_for_pc)) else risc_svd_nv,
         RISC_louvain_neighbors = risc_louvain_neighbors
       )
+      rm(risclist)
+      invisible(gc(verbose = FALSE))
       scDAPP:::.stability_sweep_save_params(
         c(list(saving_algorithm = saving_algorithm), fns),
         params_for_pc,
@@ -703,11 +706,11 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       samplecolumn,
       propcells.perrep
     )
-    matlist <- read_scdapp_object(path_matlist_temp, nthreads = 1L)
+    # The matrices are read inside the call, so that they are freed sample by sample
     risclist <- scDAPP:::.risc_stability_build_risclist(
       mdlist,
       sample_metadata,
-      matlist = matlist,
+      matlist = read_scdapp_object(path_matlist_temp, nthreads = 1L),
       cells_by_sample = cells_by_sample,
       risc_ncore = risc_ncore
     )
@@ -717,7 +720,7 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
       risc_reference
     )
     if (is.na(ref_idx)) {
-      warning(
+      .warn(
         bs_id, ": RISC reference '", risc_reference,
         "' missing from subsample; skipping replicate.",
         call. = FALSE
@@ -730,6 +733,8 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         svd_nv = if (is.null(risc_svd_nv)) max(scDAPP:::.stability_pcs_values_from_paramfield(paramfield)) else risc_svd_nv,
         RISC_louvain_neighbors = RISC_louvain_neighbors
       )
+      rm(risclist)
+      invisible(gc(verbose = FALSE))
       scDAPP:::.stability_sweep_save_params(
         c(list(saving_algorithm = saving_algorithm), fns),
         paramfield,
@@ -784,18 +789,9 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
     res = as.numeric(res)[1],
     neighbor = RISC_louvain_neighbors
   )
-  md <- data0@coldata
-  clusters <- as.character(md$Cluster)
-  if ("scBarcode" %in% colnames(md)) {
-    barcodes <- as.character(md$scBarcode)
-  } else if ("Barcode" %in% colnames(md)) {
-    barcodes <- as.character(md$Barcode)
-  } else {
-    barcodes <- rownames(md)
-  }
   data.frame(
-    barcode = barcodes,
-    cluster = clusters,
+    barcode = .risc_stability_cell_ids(data0@coldata),
+    cluster = as.character(data0@coldata$Cluster),
     stringsAsFactors = FALSE
   )
 }
@@ -904,12 +900,12 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
         stop("Call prep_reference() before integrate_at_pcs() for RISC.", call. = FALSE)
       }
       if (risc_fast) {
-        if (is.null(state$fast_fns)) {
+        if (is.null(state$fast_fns) || state$fast_fns$svd_nv < pcs) {
           state$fast_fns <<- .risc_fast_stability_fns(
             state$risclist,
             state$sample_metadata,
             state$risc_reference,
-            svd_nv = if (is.null(risc_svd_nv)) pcs else risc_svd_nv,
+            svd_nv = max(pcs, risc_svd_nv),
             RISC_louvain_neighbors = state$RISC_louvain_neighbors
           )
         }
@@ -1032,188 +1028,147 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
 
 # ---- Cluster stability: sweep API ----
 
+# Unfinished clusterings of an earlier sweep are used again only if they were made from the same cells with
+# the same settings. Otherwise the folder is emptied. TRUE if it can be used.
+.stability_open_rawouts <- function(rawoutsdir, settings) {
+  key <- .resume_digest(settings)
+  keyfile <- file.path(rawoutsdir, "settings.txt")
+  same <- file.exists(keyfile) && identical(readLines(keyfile, warn = FALSE)[1], key)
+  if (!same && length(list.files(rawoutsdir))) {
+    message("Removing the clusterings of an unfinished stability sweep, which used other cells or settings: ", rawoutsdir)
+    unlink(rawoutsdir, recursive = TRUE)
+  }
+  for (d in file.path(rawoutsdir, c("GlobalReferenceClustering", "PerBootstrapClustering"))) {
+    dir.create(d, recursive = TRUE, showWarnings = FALSE)
+  }
+  writeLines(key, keyfile)
+  same
+}
+
 #' Compute stability metrics (ARI / Jaccard) for one parameter combo
+#' @param globref Clusters of the full data: \code{barcode}, \code{cluster}.
+#' @param boots Named list of the same for each bootstrap.
 #' @keywords internal
-.stability_metrics_one_param <- function(
-    params_i,
-    globref,
-    bs_filenames,
-    repres_flat,
-    verbose = FALSE
-) {
-  bsindex_params_i <- bs_filenames
-  thisparam_bsres_l <- lapply(bsindex_params_i, function(bsidx_i) {
-    if (verbose) message(" - ", bsidx_i)
-    bsidx_i_df <- repres_flat[[bsidx_i]]
-    globref_bsidx_i <- globref
-    intbarcodes <- intersect(globref_bsidx_i$barcode, bsidx_i_df$barcode)
-    bsidx_i_df <- bsidx_i_df[match(intbarcodes, bsidx_i_df$barcode), , drop = FALSE]
-    globref_bsidx_i <- globref_bsidx_i[match(intbarcodes, globref_bsidx_i$barcode), , drop = FALSE]
-
-    ari_bsidx_i <- mclust::adjustedRandIndex(
-      as.vector(globref_bsidx_i$cluster),
-      as.vector(bsidx_i_df$cluster)
-    )
-
-    fullclusts <- stringr::str_sort(unique(globref$cluster), numeric = TRUE)
-    bsclusts <- stringr::str_sort(unique(bsidx_i_df$cluster), numeric = TRUE)
-
-    jaccard_l <- lapply(fullclusts, function(fci) {
-      jaccardscore <- NA_real_
-      try({
-        globref_bsidx_i_fci <- globref_bsidx_i[globref_bsidx_i$cluster == fci, , drop = FALSE]
-        bstabmatch_l <- lapply(bsclusts, function(bci) {
-          bsidx_i_df_bci <- bsidx_i_df[bsidx_i_df$cluster == bci, , drop = FALSE]
-          tabmatch <- table(factor(
-            bsidx_i_df_bci$barcode %in% globref_bsidx_i_fci$barcode,
-            levels = c("FALSE", "TRUE")
-          ))
-          data.frame(
-            BootstrapClust = bci,
-            Match = tabmatch["TRUE"],
-            NoMatch = tabmatch["FALSE"],
-            row.names = paste0("BSclust.", bci)
-          )
-        })
-        bstabmatch <- dplyr::bind_rows(bstabmatch_l)
-        bsmatch <- bstabmatch[which.max(bstabmatch$Match), , drop = FALSE]
-        fci_barcodes <- globref_bsidx_i_fci$barcode
-        bci_barcodes <- bsidx_i_df[bsidx_i_df$cluster == bsmatch$BootstrapClust, "barcode", drop = TRUE]
-        jaccardscore <- length(intersect(fci_barcodes, bci_barcodes)) /
-          length(union(fci_barcodes, bci_barcodes))
-      }, silent = TRUE)
-      jaccardscore
-    })
-
-    jaccard_vec <- unlist(jaccard_l, use.names = FALSE)
-    jaccard_vec_nonna <- stats::na.omit(jaccard_vec)
-    mean_jaccard_score <- if (length(jaccard_vec_nonna) == 0) {
-      0
-    } else {
-      mean(jaccard_vec_nonna)
-    }
-
-    perclust_jaccard_df <- data.frame(
-      Jaccard = jaccard_vec,
-      row.names = fullclusts,
-      stringsAsFactors = FALSE
-    )
-    colnames(perclust_jaccard_df) <- bsidx_i
-
+.stability_metrics_one_param <- function(params_i, globref, boots) {
+  # The names that the clusters have in the reports: 1 is the largest
+  reference <- .remap_clusters_by_size(globref$cluster)
+  scores <- lapply(boots, function(boot) {
+    boot <- boot[boot$barcode %in% globref$barcode, , drop = FALSE]
+    full <- reference[match(boot$barcode, globref$barcode)]
+    clusters <- factor(boot$cluster, levels = stringr::str_sort(unique(boot$cluster), numeric = TRUE))
+    # Cells of each reference cluster (rows) in each bootstrap cluster (columns). The match of a reference
+    # cluster is the bootstrap cluster with most of its cells.
+    shared <- table(full, clusters)
+    match_of <- max.col(shared, ties.method = "first")
+    n_shared <- shared[cbind(seq_len(nrow(shared)), match_of)]
     list(
-      ari_meanjaccard_df = data.frame(
-        params_i = params_i,
-        bsidx_i = bsidx_i,
-        ARI = ari_bsidx_i,
-        MeanJaccard_PerClust = mean_jaccard_score,
-        nClust_Ref = length(fullclusts),
-        nClust_Bootstrap = length(bsclusts),
-        stringsAsFactors = FALSE
-      ),
-      perclust_jaccard_df = perclust_jaccard_df
+      ari = mclust::adjustedRandIndex(as.integer(full), as.integer(clusters)),
+      jaccard = unname(n_shared / (rowSums(shared) + colSums(shared)[match_of] - n_shared)),
+      n_clusters = nlevels(clusters)
     )
   })
+  jaccard <- vapply(scores, `[[`, numeric(nlevels(reference)), "jaccard")
+  jaccard <- matrix(jaccard, nlevels(reference), dimnames = list(levels(reference), names(boots)))
 
-  ari_meanjaccard_df_l <- dplyr::bind_rows(lapply(thisparam_bsres_l, `[[`, "ari_meanjaccard_df"))
-  rownames(ari_meanjaccard_df_l) <- NULL
-
-  parammeandf <- data.frame(
+  per_boot <- data.frame(
     params_i = params_i,
-    nClust_Ref = ari_meanjaccard_df_l$nClust_Ref[1],
-    nClust_Bootstrap_Mean = mean(ari_meanjaccard_df_l$nClust_Bootstrap),
-    nClust_Bootstrap_SD = stats::sd(ari_meanjaccard_df_l$nClust_Bootstrap),
-    ARI_mean = mean(ari_meanjaccard_df_l$ARI),
-    ARI_sd = stats::sd(ari_meanjaccard_df_l$ARI),
-    Jaccard_mean_of_clustermeans = mean(ari_meanjaccard_df_l$MeanJaccard_PerClust),
-    Jaccard_sd_of_clustermeans = stats::sd(ari_meanjaccard_df_l$MeanJaccard_PerClust),
+    bsidx_i = names(boots),
+    ARI = vapply(scores, `[[`, 1, "ari"),
+    MeanJaccard_PerClust = colMeans(jaccard),
+    nClust_Ref = nlevels(reference),
+    nClust_Bootstrap = vapply(scores, `[[`, 1L, "n_clusters"),
     stringsAsFactors = FALSE
   )
-
-  perclust_jaccard_df <- dplyr::bind_cols(lapply(thisparam_bsres_l, `[[`, "perclust_jaccard_df"))
-  perclust_jaccard_long <- perclust_jaccard_df %>%
-    tibble::rownames_to_column("cluster") %>%
-    tidyr::pivot_longer(cols = dplyr::starts_with("Bootstrap"))
-  perclust_jaccard_long$Bootstrap <- stringr::str_split_fixed(perclust_jaccard_long$name, "\\.", 2)[, 1]
-  perclust_jaccard_long$Param <- stringr::str_split_fixed(perclust_jaccard_long$name, "\\.", 2)[, 2]
-
-  perclust_jaccard_mean <- data.frame(
-    cparams_i = params_i,
-    cluster = rownames(perclust_jaccard_df),
-    perclust_jaccard_mean = rowMeans(perclust_jaccard_df),
-    perclust_jaccard_sd = apply(perclust_jaccard_df, 1, stats::sd),
-    stringsAsFactors = FALSE
-  )
-  rownames(perclust_jaccard_mean) <- NULL
+  rownames(per_boot) <- NULL
+  long <- expand.grid(name = names(boots), cluster = levels(reference), stringsAsFactors = FALSE)[2:1]
+  long$value <- as.vector(t(jaccard))
+  long[c("Bootstrap", "Param")] <- stringr::str_split_fixed(long$name, "\\.", 2)
 
   list(
-    ari_meanjaccard_df_l = ari_meanjaccard_df_l,
-    parammeandf = parammeandf,
-    perclust_jaccard_long = perclust_jaccard_long,
-    perclust_jaccard_mean = perclust_jaccard_mean
+    ari_meanjaccard_df_l = per_boot,
+    parammeandf = data.frame(
+      params_i = params_i,
+      nClust_Ref = nlevels(reference),
+      nClust_Bootstrap_Mean = mean(per_boot$nClust_Bootstrap),
+      nClust_Bootstrap_SD = stats::sd(per_boot$nClust_Bootstrap),
+      ARI_mean = mean(per_boot$ARI),
+      ARI_sd = stats::sd(per_boot$ARI),
+      Jaccard_mean_of_clustermeans = mean(per_boot$MeanJaccard_PerClust),
+      Jaccard_sd_of_clustermeans = stats::sd(per_boot$MeanJaccard_PerClust),
+      stringsAsFactors = FALSE
+    ),
+    perclust_jaccard_long = long,
+    perclust_jaccard_mean = data.frame(
+      cparams_i = params_i,
+      cluster = levels(reference),
+      perclust_jaccard_mean = unname(rowMeans(jaccard)),
+      perclust_jaccard_sd = unname(apply(jaccard, 1, stats::sd)),
+      stringsAsFactors = FALSE
+    )
   )
 }
 
 #' Aggregate stability metrics across the parameter field
+#'
+#' The clusterings are read from \code{rawoutsdir} one parameter combination at a
+#' time, because all of them together can need many GB.
+#' @param rawoutsdir Folder of \code{.stability_open_rawouts()}.
+#' @param paramfield Parameter ids to score. Those without a clustering are left out.
+#' @param numreps Number of bootstraps asked for.
 #' @keywords internal
 .compute_stability_metrics <- function(
-    globref_l,
-    repres_flat,
-    bsindex,
+    rawoutsdir,
     paramfield,
+    numreps,
+    saving_algorithm = "qs2",
     verbose = FALSE,
     stability_workernum = 1L
 ) {
-  metrics_worker <- function(params_i) {
-    if (verbose) message(params_i)
-    bs_fns <- bsindex$Filename[bsindex$ParamID == params_i]
-    .stability_metrics_one_param(
-      params_i,
-      globref_l[[params_i]],
-      bs_fns,
-      repres_flat,
-      verbose = verbose
-    )
+  score <- function(params_i) {
+    read_if_made <- function(folder, name) {
+      f <- scdapp_object_path(file.path(rawoutsdir, folder, name), saving_algorithm)
+      if (file.exists(f)) read_scdapp_object(f, nthreads = 1L)
+    }
+    globref <- read_if_made("GlobalReferenceClustering", params_i)
+    if (is.null(globref)) return("no reference")
+    ids <- paste0("Bootstrap-", seq_len(numreps), ".", params_i)
+    boots <- lapply(stats::setNames(ids, ids), function(id) read_if_made("PerBootstrapClustering", id))
+    boots <- boots[lengths(boots) > 0L]
+    if (!length(boots)) return("no bootstrap")
+    .stability_metrics_one_param(params_i, globref, boots)
   }
 
   n_workers <- .stability_effective_workers(length(paramfield), stability_workernum)
   if (n_workers <= 1L) {
-    param_outlist_l <- lapply(paramfield, metrics_worker)
+    scored <- lapply(paramfield, score)
   } else {
-    cl <- parallel::makeCluster(n_workers, outfile = "")
-    doParallel::registerDoParallel(cl)
+    cl <- .make_cluster(n_workers, outfile = "")
+    on.exit(parallel::stopCluster(cl), add = TRUE)
     .stability_cluster_register_workers(cl)
-    parallel::clusterExport(
-      cl,
-      c("globref_l", "repres_flat", "bsindex", "paramfield", "verbose"),
-      envir = environment()
-    )
-    param_outlist_l <- foreach::foreach(
-      params_i = paramfield,
-      .packages = .stability_foreach_packages(
-        c("mclust", "dplyr", "stringr", "tibble", "tidyr")
-      ),
-      .verbose = verbose
-    ) %dopar% {
-      scDAPP::set_parallel_blas_threads()
-      bs_fns <- bsindex$Filename[bsindex$ParamID == params_i]
-      scDAPP:::.stability_metrics_one_param(
-        params_i,
-        globref_l[[params_i]],
-        bs_fns,
-        repres_flat,
-        verbose = verbose
-      )
-    }
-    names(param_outlist_l) <- paramfield
-    parallel::stopCluster(cl)
+    scored <- parallel::clusterApplyLB(cl, paramfield, score)
+  }
+  failed <- vapply(scored, is.character, NA)
+  if (all(vapply(scored, identical, NA, "no reference"))) {
+    stop("All reference clusterings of the stability sweep failed.", call. = FALSE)
+  }
+  if (all(failed)) {
+    stop("No bootstrap clustering was saved. The samples may be too small for this PC grid.", call. = FALSE)
+  }
+  if (any(failed)) {
+    .warn("The stability sweep has no result for ", paste(paramfield[failed], collapse = ", "), ".", call. = FALSE)
+  }
+  scored <- scored[!failed]
+  n_boots <- vapply(scored, function(x) nrow(x$ari_meanjaccard_df_l), 1L)
+  if (any(n_boots < numreps)) {
+    .warn("Some bootstraps of the stability sweep failed: ", min(n_boots), " to ", max(n_boots), " of ", numreps, " were scored per combination.", call. = FALSE)
   }
 
-  ari_meanjaccard_df <- dplyr::bind_rows(lapply(param_outlist_l, `[[`, "ari_meanjaccard_df_l"))
-  parammeandf <- dplyr::bind_rows(lapply(param_outlist_l, `[[`, "parammeandf"))
-  perclust_jaccard_long <- dplyr::bind_rows(lapply(param_outlist_l, `[[`, "perclust_jaccard_long"))
-  perclust_jaccard_mean <- dplyr::bind_rows(lapply(param_outlist_l, `[[`, "perclust_jaccard_mean"))
-  rownames(perclust_jaccard_mean) <- NULL
-
+  all_of <- function(name) {
+    out <- dplyr::bind_rows(lapply(scored, `[[`, name))
+    rownames(out) <- NULL
+    out
+  }
+  parammeandf <- all_of("parammeandf")
   parammeandf$combinedscore <-
     0.5 * parammeandf$ARI_mean + 0.5 * parammeandf$Jaccard_mean_of_clustermeans
   parammeandf$MAX <- ""
@@ -1221,9 +1176,9 @@ risc_ncore_for_sweep <- function(workernum, stability_workernum = NULL) {
 
   list(
     perparam_meanscores = parammeandf,
-    perbootstrap_perparam_scores = ari_meanjaccard_df,
-    perclust_jaccard_mean_acrossbootstraps = perclust_jaccard_mean,
-    perclust_jaccard_per_bootstrap_long = perclust_jaccard_long
+    perbootstrap_perparam_scores = all_of("ari_meanjaccard_df_l"),
+    perclust_jaccard_mean_acrossbootstraps = all_of("perclust_jaccard_mean"),
+    perclust_jaccard_per_bootstrap_long = all_of("perclust_jaccard_long")
   )
 }
 
@@ -1272,22 +1227,27 @@ cluster_stability_sweep <- function(
   dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
   logdir <- file.path(outdir, "logs")
   dir.create(logdir, recursive = TRUE, showWarnings = FALSE)
-  rawoutsdir <- file.path(outdir, "RawOuts")
-  dir.create(rawoutsdir, recursive = TRUE, showWarnings = FALSE)
-  globrefdir <- file.path(rawoutsdir, "GlobalReferenceClustering")
-  dir.create(globrefdir, recursive = TRUE, showWarnings = FALSE)
-  bootstrapresdir <- file.path(rawoutsdir, "PerBootstrapClustering")
-  dir.create(bootstrapresdir, recursive = TRUE, showWarnings = FALSE)
-
   samplecolumn <- backend$samplecolumn
   is_risc <- identical(backend$engine, "RISC")
+  rawoutsdir <- file.path(outdir, "RawOuts")
+  same_sweep <- .stability_open_rawouts(rawoutsdir, list(
+    cache_version = .resume_cache_version,
+    cells = .resume_cells_key(if (is_risc) backend$mdlist else list(backend$sobj_full@meta.data)),
+    config = if (is_risc) backend$config else backend$sweep_config,
+    paramfield = paramfield,
+    propcells.perrep = propcells.perrep,
+    risc_reference = if (is_risc) .risc_reference_fingerprint_value(backend$risc_reference),
+    RISC_louvain_neighbors = backend$RISC_louvain_neighbors
+  ))
+  globrefdir <- file.path(rawoutsdir, "GlobalReferenceClustering")
+  bootstrapresdir <- file.path(rawoutsdir, "PerBootstrapClustering")
   stability_workernum <- as.integer(stability_workernum)[1]
   risc_reference_selection <- NULL
 
   if (is_risc) {
     existing_sel <- .risc_reference_selection_read(outdir)
     spec_now <- .parse_risc_reference_arg(backend$risc_reference)
-    reuse_sel <- !is.null(existing_sel) &&
+    reuse_sel <- same_sweep && !is.null(existing_sel) &&
       !is.null(existing_sel$selected_code) &&
       identical(existing_sel$user_arg, spec_now$raw) &&
       existing_sel$selected_code %in% backend$sample_metadata$Code
@@ -1355,7 +1315,7 @@ cluster_stability_sweep <- function(
       } else {
         backend$risc_svd_nv
       }
-      cl <- parallel::makeCluster(ref_workers, outfile = "")
+      cl <- .make_cluster(ref_workers, outfile = "")
       doParallel::registerDoParallel(cl)
       .stability_cluster_register_workers(cl)
       parallel::clusterExport(
@@ -1398,7 +1358,7 @@ cluster_stability_sweep <- function(
       path_sobj_merged_temp <- scdapp_object_path(file.path(rawoutsdir, "TEMP_SOBJ_MERGED"), saving_algorithm)
       write_scdapp_object(backend$get_sobj(), path_sobj_merged_temp, saving_algorithm = saving_algorithm, nthreads = 1L)
       sweep_config <- backend$sweep_config
-      cl <- parallel::makeCluster(ref_workers, outfile = "")
+      cl <- .make_cluster(ref_workers, outfile = "")
       doParallel::registerDoParallel(cl)
       .stability_cluster_register_workers(cl)
       parallel::clusterEvalQ(cl, Sys.sleep(stats::runif(1, 1, 3)))
@@ -1432,16 +1392,12 @@ cluster_stability_sweep <- function(
     invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
   }
 
-  globref_l <- lapply(paramfield, function(params_i) {
-    f <- scdapp_object_path(file.path(globrefdir, params_i), saving_algorithm)
-    if (file.exists(f)) read_scdapp_object(f, nthreads = 1L) else NULL
-  })
-  names(globref_l) <- paramfield
-  globref_l <- globref_l[lengths(globref_l) > 0L]
-  paramfield <- paramfield[paramfield %in% names(globref_l)]
-  if (!length(paramfield)) {
+  have_ref <- file.exists(.object_files(globrefdir, paramfield, saving_algorithm))
+  if (!any(have_ref)) {
     stop("All global reference parameter combinations failed.", call. = FALSE)
   }
+  all_params <- paramfield
+  paramfield <- paramfield[have_ref]
 
   # --- Bootstrap clustering ---
   bootstrapreps_run_full_df <- do.call(
@@ -1520,7 +1476,7 @@ cluster_stability_sweep <- function(
           )
         }
       } else {
-        cl <- parallel::makeCluster(bs_workers, outfile = "")
+        cl <- .make_cluster(bs_workers, outfile = "")
         doParallel::registerDoParallel(cl)
         .stability_cluster_register_workers(cl)
         mdlist <- read_scdapp_object(path_mdlist_temp, nthreads = 1L)
@@ -1608,7 +1564,7 @@ cluster_stability_sweep <- function(
           )
         }
       } else {
-        cl <- parallel::makeCluster(bs_workers, outfile = "")
+        cl <- .make_cluster(bs_workers, outfile = "")
         doParallel::registerDoParallel(cl)
         .stability_cluster_register_workers(cl)
         parallel::clusterExport(
@@ -1648,31 +1604,12 @@ cluster_stability_sweep <- function(
     invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
   }
 
-  repres_flat <- lapply(bootstrapreps_run_full_df$Filename, function(fn) {
-    f <- scdapp_object_path(file.path(bootstrapresdir, fn), saving_algorithm)
-    if (file.exists(f)) read_scdapp_object(f, nthreads = 1L) else NULL
-  })
-  names(repres_flat) <- bootstrapreps_run_full_df$Filename
-  repres_flat <- repres_flat[lengths(repres_flat) > 0L]
-  if (nrow(bootstrapreps_run_full_df) > 0L && !length(repres_flat)) {
-    stop(
-      "Stability bootstrap wrote no clusterings.",
-      call. = FALSE
-    )
-  }
-
-  bsindex <- bootstrapreps_run_full_df[
-    bootstrapreps_run_full_df$Filename %in% names(repres_flat),
-    ,
-    drop = FALSE
-  ]
-
   if (verbose) message("Computing stability metrics")
   fulloutlist <- .compute_stability_metrics(
-    globref_l,
-    repres_flat,
-    bsindex,
-    paramfield,
+    rawoutsdir,
+    all_params,
+    numreps,
+    saving_algorithm = saving_algorithm,
     verbose = verbose,
     stability_workernum = stability_workernum
   )
@@ -1701,7 +1638,7 @@ cluster_stability_sweep <- function(
         save = TRUE
       ),
       error = function(e) {
-        warning(
+        .warn(
           "Stability plots failed: ",
           conditionMessage(e),
           call. = FALSE
@@ -2298,7 +2235,7 @@ resolve_integration_cluster_params <- function(
       x = "Reference cluster",
       y = NULL,
       caption = paste0(
-        "Mean best-matched membership overlap vs reference clustering ",
+        "Mean best-matched membership overlap vs reference clustering\n",
         "across bootstrap replicates (0-1 scale; near 1 = highly reproducible)"
       )
     ) +

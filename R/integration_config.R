@@ -225,16 +225,18 @@ resolve_integration_config <- function(
 #' @param config List from \code{resolve_integration_config()}.
 #' @keywords internal
 .attach_integration_misc <- function(sobjint, config) {
+  # Values of an earlier integration are replaced, and what subset_module() recorded no longer applies
   prev <- sobjint@misc$scDAPP
   if (is.null(prev)) prev <- list()
-  sobjint@misc$scDAPP <- c(
-    prev,
-    list(
-      integration_method = config$method,
-      integration_reduction = config$cluster_reduction,
-      normalization_method = config$normalization_method
-    )
+  now <- list(
+    integration_method = config$method,
+    integration_reduction = config$cluster_reduction,
+    normalization_method = config$normalization_method,
+    pcs_int = as.integer(config$pcs_int)[1],
+    res_int = as.numeric(config$res_int)[1]
   )
+  prev[c(names(now), "subset_module")] <- NULL
+  sobjint@misc$scDAPP <- c(prev, now)
   sobjint
 }
 
@@ -297,6 +299,17 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   lapply(matlist, function(mat) mat[match(var0, rownames(mat)), , drop = FALSE])
 }
 
+# Genes seen in at least min_cells cells of all samples together. Counted per sample, because binding the
+# samples together needs their whole size in memory again. matlist: from .intersect_matlist_genes().
+.genes_in_cells <- function(matlist, min_cells) {
+  genes <- unname(rownames(matlist[[1]]))
+  if (!all(vapply(matlist, function(m) identical(unname(rownames(m)), genes), NA))) {
+    stop("The count matrices of the samples do not have the same genes in the same order.", call. = FALSE)
+  }
+  seen <- Reduce(`+`, lapply(matlist, function(m) tabulate(m@i + 1L, nbins = nrow(m))))
+  genes[seen >= min_cells]
+}
+
 #' Extract RNA counts per sample from sobjlist for RISC concat matrix (input_seurat_obj path).
 #' @keywords internal
 .build_matlist_from_sobjlist <- function(sobjlist, sample_metadata) {
@@ -328,16 +341,7 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   matlist <- lapply(sample_metadata$Code, function(code) {
     md <- mdlist[[code]]
     samp <- sample_metadata[sample_metadata$Code == code, "Sample", drop = TRUE]
-    datafp <- paste0(datadir, "/", samp)
-    h5_filename <- grep(
-      pattern = "filtered_feature_bc_matrix.h5",
-      list.files(datafp, recursive = TRUE, full.names = TRUE),
-      value = TRUE
-    )
-    if (!length(h5_filename)) {
-      stop("No filtered_feature_bc_matrix.h5 found under ", datafp, call. = FALSE)
-    }
-    mat0 <- Seurat::Read10X_h5(h5_filename[1])
+    mat0 <- .read_h5_counts(.sample_input_files(datadir, samp, FALSE))
     mat0[, match(rownames(md), colnames(mat0)), drop = FALSE]
   })
   names(matlist) <- sample_metadata$Code
@@ -395,36 +399,28 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   )
 }
 
-#' Add Code, Sample, Condition, and Barcode columns before integration prep.
-#' @keywords internal
-.annotate_sobjlist_for_integration <- function(sobjlist, sample_metadata) {
-  codes <- sample_metadata$Code
-  sobjlist <- lapply(codes, function(code) {
-    sample_metadata_code <- sample_metadata[sample_metadata$Code == code, , drop = FALSE]
-    sobj <- sobjlist[[code]]
-    sobj$orig.ident <- code
-    sobj$Code <- code
-    sobj$Sample <- sample_metadata_code$Sample
-    sobj
-  })
-  names(sobjlist) <- codes
+# Columns that scDAPP or RISC write themselves. Input columns with these names are kept as input_<name>.
+.reserved_cell_columns <- c("Barcode", "scBarcode", "barcodes", "Set", "UMI", "nGene", "mito", "sizefactor", "Cluster")
 
-  sobjlist <- lapply(names(sobjlist), function(sampname) {
-    sobj <- sobjlist[[sampname]]
-    sobj$Condition <- sample_metadata[sample_metadata$Code == sampname, "Condition"]
-    sobj
-  })
-  names(sobjlist) <- codes
-
-  out <- lapply(names(sobjlist), function(sampname) {
-    sobj <- sobjlist[[sampname]]
-    md <- sobj@meta.data
-    md <- cbind(Barcode = rownames(md), md)
-    sobj@meta.data <- md
-    sobj
-  })
-  names(out) <- codes
-  out
+# Add Code, Sample, Condition and Barcode to the cells of one sample. sample_row: its row of sample_metadata.
+.annotate_sobj_for_integration <- function(sobj, sample_row) {
+  code <- as.character(sample_row$Code)
+  md <- sobj@meta.data
+  clash <- intersect(.reserved_cell_columns, colnames(md))
+  if (length(clash)) {
+    message(
+      "In sample ", code, ", these metadata columns are kept with input_ in front, because the integration writes ",
+      "columns with the same names: ", paste(clash, collapse = ", ")
+    )
+    at <- colnames(md) %in% clash
+    colnames(md)[at] <- paste0("input_", colnames(md)[at])
+  }
+  md$orig.ident <- code
+  md$Code <- code
+  md$Sample <- sample_row$Sample
+  md$Condition <- sample_row$Condition
+  sobj@meta.data <- cbind(Barcode = rownames(md), md)
+  sobj
 }
 
 #' Original per-sample cell ids.
@@ -585,11 +581,7 @@ check_integration_dependencies <- function(config, pcs_int = NULL, res_int = NUL
   if (!length(matlist)) {
     stop("concat matrix is empty.", call. = FALSE)
   }
-  bigmat <- do.call(cbind, matlist)
-  num_nonzeros <- tabulate(bigmat@i + 1L, nbins = nrow(bigmat))
-  min_samples <- min(3L, length(matlist))
-  genes <- rownames(bigmat)[num_nonzeros >= min_samples]
-  rm(bigmat)
+  genes <- .genes_in_cells(matlist, min_cells = min(3L, length(matlist)))
   if (!length(genes)) {
     stop("concat matrix has no genes expressed in enough cells.", call. = FALSE)
   }

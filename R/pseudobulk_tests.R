@@ -15,15 +15,22 @@
 
 # gem: genes x samples counts of one cluster. coldata: its samples, with every group of the study as a
 # factor level. rows: the comparisons that use this formula, from .resolve_comparisons().
+# cores: workers for Dream, from .dream_bpparam(). NULL for none.
+# n_samples: number of samples in the study. gem has fewer when some have too few cells in the cluster.
 # Returns the fit and, for each comparison, its weights on the fitted columns (NULL if this cluster
 # has no samples from a group that the comparison needs).
-.fit_pseudobulk <- function(gem, coldata, rows, DE_test, workernum = 1L) {
+.fit_pseudobulk <- function(gem, coldata, rows, DE_test, cores = NULL, n_samples = ncol(gem)) {
   # Groups without samples in this cluster give empty or dependent columns. Those columns are left
   # out, and each comparison is checked, so that the names of the others keep their meaning.
   design <- stats::model.matrix(rows[[1]]$fixed, coldata)
   weights <- lapply(rows, function(row) .estimable_contrast(design, row$weights))
   used <- .independent_columns(design)
-  if (nrow(design) <= length(used)) stop("no replicates are left to estimate variability", call. = FALSE)
+  # When samples are left out, two degrees of freedom must remain, as with two samples against two. With one,
+  # the variability is estimated so badly that many genes look significant.
+  left <- nrow(design) - length(used)
+  if (left < 1L || (left < 2L && nrow(design) < n_samples)) {
+    stop("too few samples are left to estimate variability", call. = FALSE)
+  }
   reduced <- if (length(used) == ncol(design)) design else design[, used, drop = FALSE]
   gem <- as.matrix(gem)
 
@@ -39,7 +46,7 @@
     if (!length(possible)) return(list(type = "none", weights = weights, raw = gem))
     contrasts <- vapply(rows[possible], function(row) .translate_contrast(row$weights, design, columns), numeric(ncol(columns)))
     contrasts <- matrix(contrasts, ncol(columns), dimnames = list(colnames(columns), paste0("contrast_", possible)))
-    cores <- .dream_bpparam(workernum)
+    if (is.null(cores)) cores <- BiocParallel::SerialParam()
     # Dream takes its library sizes from this object, with the TMM factors. From a plain matrix it
     # would use only the totals, and a few strongly changed genes would shift all the others.
     y <- edgeR::calcNormFactors(edgeR::DGEList(counts = gem))
@@ -98,23 +105,40 @@
   names(n)[n < 2L]
 }
 
+# For every cluster: the counts of each sample, how many of its cells express each gene, and its number of
+# cells. From one matrix product per table, which is much faster than taking each sample out of the object.
+# mat: genes x cells. codes, clusters: of the cells. Returns a list with one entry per cluster level.
+.sum_by_sample <- function(mat, codes, clusters, samples, cluster_levels) {
+  column <- (match(clusters, cluster_levels) - 1L) * length(samples) + match(codes, samples)
+  known <- which(!is.na(column))
+  n_columns <- length(cluster_levels) * length(samples)
+  cells_to_columns <- Matrix::sparseMatrix(
+    i = known, j = column[known], x = 1, dims = c(ncol(mat), n_columns)
+  )
+  counts <- as.matrix(mat %*% cells_to_columns)
+  expressing <- as.matrix(((mat > 0) * 1) %*% cells_to_columns)
+  n_cells <- tabulate(column[known], n_columns)
+  lapply(stats::setNames(seq_along(cluster_levels), cluster_levels), function(i) {
+    at <- (i - 1L) * length(samples) + seq_along(samples)
+    named <- function(x) matrix(x[, at], nrow(mat), dimnames = list(rownames(mat), samples))
+    list(counts = named(counts), expressing = named(expressing), n_cells = stats::setNames(n_cells[at], samples))
+  })
+}
+
 # Share of cells that express each gene, in the groups that are compared.
 # Two sides: pct.1 and pct.2, named as in Seurat. Otherwise only pct.max, the highest share in any
 # one group. Averaging would dilute a gene that is expressed in one group only.
-.pct_by_group <- function(sobjint, clust, grouping_variable, view, assay, slot, genes) {
-  md <- sobjint@meta.data
-  group <- view$samples$group[match(as.character(md$Code), view$samples$Code)]
-  cells <- which(md[[grouping_variable]] == clust & !is.na(group))
-  if (!length(cells)) return(NULL)
-  mat <- Seurat::GetAssayData(sobjint[, cells], assay = assay, layer = slot)
-  mat <- mat[rownames(mat) %in% genes, , drop = FALSE]
-  pct <- vapply(levels(group), function(g) {
-    .pct_cells_expressing(mat, rownames(md)[cells][group[cells] == g])
-  }, numeric(nrow(mat)))
-  pct <- matrix(pct, nrow(mat), dimnames = list(rownames(mat), levels(group)))
+# sums: one cluster of .sum_by_sample().
+.pct_by_group <- function(sums, view, genes) {
+  pct <- vapply(levels(view$samples$group), function(g) {
+    codes <- intersect(view$samples$Code[view$samples$group == g], names(sums$n_cells))
+    n <- sum(sums$n_cells[codes])
+    if (n) rowSums(sums$expressing[genes, codes, drop = FALSE]) / n else numeric(length(genes))
+  }, numeric(length(genes)))
+  pct <- matrix(pct, length(genes), dimnames = list(genes, levels(view$samples$group)))
   .pct_columns(
     if (view$two_sided) pct[, view$up], if (view$two_sided) pct[, view$down],
-    apply(pct, 1, max), rownames(mat)
+    apply(pct, 1, max), genes
   )
 }
 

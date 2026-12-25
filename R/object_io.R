@@ -150,3 +150,23 @@ read_scdapp_object <- function(path, nthreads = 1L) {
     readRDS(path)
   }
 }
+
+# A name of a group of cells as part of a file name: NK/T becomes NK_T.
+.file_name <- function(x) gsub('[/\\\\:*?"<>|]+', "_", as.character(x))
+
+# dir.create() without the warning that the folder exists. A real failure still warns.
+.make_dir <- function(path) if (!dir.exists(path)) dir.create(path, recursive = TRUE)
+
+# The files of several saved objects in one folder, named with the names of the objects.
+.object_files <- function(dir, names, saving_algorithm = "qs2") {
+  names <- as.character(names)
+  stats::setNames(vapply(file.path(dir, names), scdapp_object_path, "", saving_algorithm = saving_algorithm), names)
+}
+
+# A path that does not depend on the working folder. Data frames and NULL are returned as they are.
+.absolute_path <- function(x) {
+  if (!is.character(x) || length(x) != 1L || is.na(x) || !nzchar(x)) return(x)
+  x <- path.expand(x)
+  if (!grepl("^(/|\\\\\\\\|[A-Za-z]:)", x)) x <- file.path(getwd(), x)
+  normalizePath(x, mustWork = FALSE)
+}

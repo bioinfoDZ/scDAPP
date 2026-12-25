@@ -1,5 +1,8 @@
 # Small simulated data sets with known answers
 
+# Plots that a test prints without opening a file go nowhere, instead of to Rplots.pdf
+options(device = function(...) grDevices::pdf(NULL))
+
 # One row per sample. Every combination of the given columns gets `n` samples.
 sim_metadata <- function(..., n = 3) {
   md <- expand.grid(rep = seq_len(n), ..., stringsAsFactors = FALSE)

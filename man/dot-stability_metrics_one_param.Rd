@@ -4,13 +4,12 @@
 \alias{.stability_metrics_one_param}
 \title{Compute stability metrics (ARI / Jaccard) for one parameter combo}
 \usage{
-.stability_metrics_one_param(
-  params_i,
-  globref,
-  bs_filenames,
-  repres_flat,
-  verbose = FALSE
-)
+.stability_metrics_one_param(params_i, globref, boots)
+}
+\arguments{
+\item{globref}{Clusters of the full data: \code{barcode}, \code{cluster}.}
+
+\item{boots}{Named list of the same for each bootstrap.}
 }
 \description{
 Compute stability metrics (ARI / Jaccard) for one parameter combo

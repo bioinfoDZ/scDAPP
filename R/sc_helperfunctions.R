@@ -97,13 +97,14 @@ alluvialplot <- function(labelsdf, repel, nudge_x, ggfittext, ...){
       geom_stratum(width = 1/4) +
       scale_linetype_manual(values = c("blank", "solid")) +
 
+      # Each of the two layers labels one side. The strata of the other side have no label there: na.rm
       ggrepel::geom_label_repel(
         aes(label = .data[[colnames(longfreqs[1])]] ),
-        stat = "stratum", nudge_x = nudge_x * -1, ...) +
+        stat = "stratum", nudge_x = nudge_x * -1, na.rm = TRUE, ...) +
 
       ggrepel::geom_label_repel(
         aes(label = .data[[colnames(longfreqs[2])]]),
-        stat = "stratum", nudge_x = nudge_x, ...) +
+        stat = "stratum", nudge_x = nudge_x, na.rm = TRUE, ...) +
       theme_void()
 
   } else{
@@ -326,9 +327,11 @@ pseudobulk <- function(obj, grouping_colname_in_md, metadata, rawh5_path, assay,
       message('Reading raw matrix from:\n', rawh5_path)
 
       #read in raw mat
-      mat  <- Read10X_h5(rawh5)
-
-      mat <- mat[, match(colnames(sobj), colnames(mat)) ]
+      mat <- .read_h5_counts(rawh5_path)
+      if (!all(colnames(sobj) %in% colnames(mat))) {
+        stop('Some cells of the Seurat object are not in ', rawh5_path, '. The cell names must be the barcodes of the file.')
+      }
+      mat <- mat[, colnames(sobj), drop = FALSE]
 
     } else{
 
@@ -589,7 +592,8 @@ fix_underflow <- function(scores,
       scores_uf <- scores_uf[match(names(logFC_vec_uf), names(scores_uf))]
     }
 
-    last <- scores[length(scores_uf) + 1]
+    # the highest other positive score, or 0 if every gene on this side has p = 0
+    last <- max(0, scores[is.finite(scores)])
 
     replacement <- c()
     for(i in 1:length(scores_uf)){
@@ -622,7 +626,7 @@ fix_underflow <- function(scores,
     }
 
 
-    last <- scores[length(scores_uf) + 1]
+    last <- min(0, scores[is.finite(scores)])
 
     replacement <- c()
     for(i in 1:length(scores_uf)){

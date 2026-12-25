@@ -124,18 +124,25 @@
 #' Build once per embedding and pass to \code{.risc_fast_louvain()} for each
 #' resolution; \code{scCluster} rebuilds it on every call.
 #' @keywords internal
-.risc_fast_knn_graph <- function(embedding, neighbor = 10L, algorithm = "kd_tree") {
+.risc_fast_knn_graph <- function(embedding, neighbor = 10L) {
   count <- as.matrix(embedding)
   neighbor <- as.integer(neighbor)
-  knn <- FNN::get.knn(count, k = neighbor, algorithm = algorithm)
-  edges <- data.frame(
-    NodStar = rep(seq_len(nrow(count)), neighbor),
-    NodEnd = as.vector(knn$nn.index),
-    stringsAsFactors = FALSE
-  )
-  g <- igraph::graph_from_data_frame(edges, directed = FALSE)
-  igraph::E(g)$weight <- 1 / (1 + as.vector(knn$nn.dist))
+  n <- nrow(count)
+  # Exact neighbors, the same as FNN::get.knn() in scCluster() finds, but several times faster from 20 PCs on
+  knn <- BiocNeighbors::findKNN(count, k = neighbor, BNPARAM = BiocNeighbors::KmknnParam(), num.threads = 1L)
+  g <- igraph::make_graph(rbind(rep(seq_len(n), neighbor), as.vector(knn$index)), n = n, directed = FALSE)
+  igraph::E(g)$weight <- 1 / (1 + as.vector(knn$distance))
   igraph::simplify(g)
+}
+
+# The Louvain clusters of RISC::scCluster(), stored where it stores them.
+.risc_fast_cluster <- function(object, npc, res, neighbor = 10L) {
+  graph <- .risc_fast_knn_graph(object@DimReduction$cell.pls[, seq_len(npc), drop = FALSE], neighbor)
+  clusters <- factor(.risc_fast_louvain(graph, res))
+  names(clusters) <- rownames(object@coldata)
+  object@cluster <- object@coldata$Cluster <- clusters
+  object@metadata[["clustering"]] <- data.frame(Method = "louvain", PCs = npc, Neighbors = neighbor, stringsAsFactors = FALSE)
+  object
 }
 
 #' Louvain clusters on a graph from \code{.risc_fast_knn_graph()}.
@@ -245,7 +252,8 @@
 #' The reference SVD and projection are computed once (at \code{svd_nv}) and
 #' reused for every PC count of this RISC object list. \code{integrate_at_pcs}
 #' returns the embedding and its neighbour graph, so each resolution only
-#' reruns Louvain.
+#' reruns Louvain. The RISC objects are not kept: remove them in the caller too,
+#' because the neighbour search takes long and does not need them.
 #' @param risclist RISC objects for this run (full data or one bootstrap).
 #' @param svd_nv Largest PC count in the sweep grid.
 #' @keywords internal
@@ -256,35 +264,25 @@
     svd_nv,
     RISC_louvain_neighbors = 10L
 ) {
-  cache <- new.env(parent = emptyenv())
-  get_prepared <- function(pcs) {
-    if (is.null(cache$prepared) || cache$prepared$svd_nv < pcs) {
-      var0 <- Reduce(intersect, lapply(risclist, function(x) x@rowdata$Symbol))
-      ref <- .risc_reference_index_in_list(risclist, sample_metadata, risc_reference)
-      if (is.na(ref) || is.null(ref)) {
-        stop(
-          "RISC reference '", risc_reference,
-          "' is not present in this RISC object list.",
-          call. = FALSE
-        )
-      }
-      data0 <- .risc_put_reference_first(risclist, ref)
-      cache$prepared <- .risc_fast_prepare(
-        data0,
-        var.gene = var0,
-        svd_nv = max(as.integer(svd_nv)[1], as.integer(pcs)[1], na.rm = TRUE)
-      )
-      cache$barcodes <- .risc_fast_cluster_barcodes(data0, cache$prepared$layout)
-    }
-    cache$prepared
+  var0 <- Reduce(intersect, lapply(risclist, function(x) x@rowdata$Symbol))
+  ref <- .risc_reference_index_in_list(risclist, sample_metadata, risc_reference)
+  if (is.na(ref) || is.null(ref)) {
+    stop(
+      "RISC reference '", risc_reference,
+      "' is not present in this RISC object list.",
+      call. = FALSE
+    )
   }
+  data0 <- .risc_put_reference_first(risclist, ref)
+  prepared <- .risc_fast_prepare(data0, var.gene = var0, svd_nv = as.integer(svd_nv)[1])
+  cell_ids <- .risc_stability_cell_ids(do.call(rbind, prepared$layout$coldata))
+  rm(risclist, data0, var0)
   list(
+    svd_nv = prepared$svd_nv,
     integrate_at_pcs = function(pcs) {
-      prepared <- get_prepared(pcs)
-      pls <- .risc_fast_pls(prepared, pcs)
       list(
-        graph = .risc_fast_knn_graph(pls, neighbor = RISC_louvain_neighbors),
-        barcodes = cache$barcodes
+        graph = .risc_fast_knn_graph(.risc_fast_pls(prepared, pcs), neighbor = RISC_louvain_neighbors),
+        barcodes = cell_ids
       )
     },
     cluster_at_integrated = function(state, pcs, res) {
@@ -295,17 +293,4 @@
       )
     }
   )
-}
-
-#' Barcodes in cell order, chosen as \code{.risc_stability_cluster_at()} does.
-#' @keywords internal
-.risc_fast_cluster_barcodes <- function(objects, layout) {
-  md <- do.call(rbind, layout$coldata)
-  if ("scBarcode" %in% colnames(md)) {
-    as.character(md$scBarcode)
-  } else if ("Barcode" %in% colnames(md)) {
-    as.character(md$Barcode)
-  } else {
-    rownames(md)
-  }
 }

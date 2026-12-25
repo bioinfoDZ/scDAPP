@@ -83,12 +83,12 @@ test_that("heatmaps use the supplied order and the run's colors, also when a gro
   md <- sim_metadata(Condition = c("WT", "HET", "KO"), n = 2); md$Batch <- rep(c("b1", "b2"), 3)
   md$Condition <- factor(md$Condition, levels = c("KO", "WT", "HET"))
   de <- data.frame(gene_symbol = paste0("g", 1:4), logFC = c(2, 1, -1, -2), PValue = 0.01)
-  for (s in md$Code) de[[paste0("rawcounts_", s)]] <- 1:4 + as.integer(sub("s", "", s))
+  for (s in md$Code) de[[paste0("normcounts_", s)]] <- 1:4 + as.integer(sub("s", "", s))
   drawn <- function(formula, de) {
     h <- plot_crosscondition_design_heatmaps(de, md, formula)$all
     list(order = as.character(h@top_annotation@anno_list$Condition@fun@var_env$value), col = h@top_annotation@anno_list$Condition@color_mapping@colors)
   }
-  a <- drawn("~ Condition", de); b <- drawn("~ Batch + Condition", de); c <- drawn("~ Condition", de[!names(de) %in% c("rawcounts_s1", "rawcounts_s2")])
+  a <- drawn("~ Condition", de); b <- drawn("~ Batch + Condition", de); c <- drawn("~ Condition", de[!names(de) %in% c("normcounts_s1", "normcounts_s2")])
   expect_equal(unique(a$order), c("KO", "WT", "HET"))
   expect_equal(b$col[names(a$col)], a$col)
   expect_equal(c$col[c("KO", "HET")], a$col[c("KO", "HET")])

@@ -148,8 +148,8 @@
   if (any(copy)) used else union(used, "Condition")
 }
 
-# Cells to draw in a heatmap of a comparison without two sides. It can show many groups, and a page
-# cannot show tens of thousands of columns. Evenly spaced within each group, so every sample is
+# Cells to draw in a heatmap of a comparison. A page cannot show tens of thousands of columns, and drawing
+# them takes long. Evenly spaced within each group, so every sample is
 # included and the result does not depend on a random seed. Returns positions in `group`.
 .cells_to_draw <- function(group, per_group = max(500, 2000 / nlevels(droplevels(group)))) {
   pick <- lapply(split(seq_along(group), group, drop = TRUE), function(i) {

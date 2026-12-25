@@ -16,7 +16,8 @@ prepare_integration_inputs(
 )
 }
 \arguments{
-\item{sobjlist}{Named list of Seurat objects.}
+\item{sobjlist}{Seurat objects named with their \code{Code}, or the files of
+such objects, which are then read one at a time.}
 
 \item{sample_metadata}{data.frame with Code, Sample, Condition.}
 

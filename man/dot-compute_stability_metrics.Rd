@@ -5,15 +5,23 @@
 \title{Aggregate stability metrics across the parameter field}
 \usage{
 .compute_stability_metrics(
-  globref_l,
-  repres_flat,
-  bsindex,
+  rawoutsdir,
   paramfield,
+  numreps,
+  saving_algorithm = "qs2",
   verbose = FALSE,
   stability_workernum = 1L
 )
 }
+\arguments{
+\item{rawoutsdir}{Folder of \code{.stability_open_rawouts()}.}
+
+\item{paramfield}{Parameter ids to score. Those without a clustering are left out.}
+
+\item{numreps}{Number of bootstraps asked for.}
+}
 \description{
-Aggregate stability metrics across the parameter field
+The clusterings are read from \code{rawoutsdir} one parameter combination at a
+time, because all of them together can need many GB.
 }
 \keyword{internal}

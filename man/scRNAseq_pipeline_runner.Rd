@@ -40,6 +40,7 @@ scRNAseq_pipeline_runner(
   crossconditionDE_padj_thres,
   crossconditionDE_lfc_thres,
   crossconditionDE_min.pct,
+  crossconditionDE_min.cells,
   pathway_padj_thres,
   species,
   msigdbr_cache_dir,
@@ -136,6 +137,8 @@ on the full unfiltered matrix before autofilter (for cluster-level QC diagnostic
 
 \item{crossconditionDE_min.pct}{numeric, minimum expression fraction for DEG counting and ORA (\code{pct.1} if up, \code{pct.2} if down); if \code{Pseudobulk_mode} is T default is 0.1; if F default is 0. Pass \code{NULL} to use mode defaults via \code{crosscondition_de_threshold_defaults()}.}
 
+\item{crossconditionDE_min.cells}{integer, for pseudobulk only; a sample is used in the DE test of a cluster if it has at least this many cells there. Default is 10. With 1, every sample with cells is used.}
+
 \item{pathway_padj_thres}{numeric, threshold for significant DE pathways via GSEA test; default is 0.1}
 
 \item{species}{string, for example 'Homo sapiens' or 'Mus musculus', default = 'Homo sapiens'; this is for pathway analysis, see \code{msigdbr::msigdbr_species()}}
@@ -175,7 +178,7 @@ on the full unfiltered matrix before autofilter (for cluster-level QC diagnostic
 \item{pseudobulk_metadata}{FOR BACKWARDS COMPATIBILITY ONLY. Will be set to \code{sample_metadata}. string, path to a .csv file containing at least two columns: "Sample", matching exactly the sample names in \code{datadir}, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.}
 }
 \value{
-Returns the warnings from the pipeline
+The warnings of the pipeline as text, invisibly. They are also at the end of the report.
 }
 \description{
 This will run a pipeline of Seurat individual sample analysis, RISC integration, and comparative DE. Multiple conditions (A vs B vs C) are supported. Also, pseudobulk DE or Wilcox are available for comparative DE. Finally, there is an option to use label transfer with a reference single-cell RNAseq dataset.

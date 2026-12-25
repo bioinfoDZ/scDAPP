@@ -3,7 +3,19 @@
 # sample_metadata or comps, as a data frame or a CSV path.
 .as_input_table <- function(x, what) {
   if (is.character(x) && length(x) == 1L && !is.na(x)) return(.read_user_csv(x))
-  if (is.data.frame(x)) return(as.data.frame(x, stringsAsFactors = FALSE))
+  if (is.data.frame(x)) {
+    names_of_groups <- intersect(c("Sample", "Code", "Condition", "c0", "c1", "label"), names(x))
+    for (v in names_of_groups) {
+      if (is.logical(x[[v]]) && !all(is.na(x[[v]]))) {
+        stop(
+          "The column ", v, " of ", what, " is TRUE and FALSE. R reads a column with only T and F that way. ",
+          "Give the path of the CSV file instead, or read it with colClasses = \"character\".",
+          call. = FALSE
+        )
+      }
+    }
+    return(as.data.frame(x, stringsAsFactors = FALSE))
+  }
   stop(what, " must be a data.frame or a path to a CSV file.", call. = FALSE)
 }
 
@@ -19,7 +31,15 @@
   if (anyNA(md$Condition)) {
     stop("These samples have no Condition: ", paste(md$Sample[is.na(md$Condition)], collapse = ", "), call. = FALSE)
   }
+  if (anyNA(md$Sample)) stop("sample_metadata has a row without a Sample.", call. = FALSE)
   if (!"Code" %in% names(md)) md$Code <- paste0(md$Condition, "_", md$Sample)
+  if (anyNA(md$Code)) {
+    stop("These samples have no Code: ", paste(md$Sample[is.na(md$Code)], collapse = ", "), call. = FALSE)
+  }
+  bad <- grepl("[/\\\\]", md$Code)
+  if (any(bad)) {
+    stop("Code is part of file names, so it cannot contain '/' or '\\': ", paste(md$Code[bad], collapse = ", "), call. = FALSE)
+  }
   if (anyDuplicated(md$Code)) {
     stop("Each sample needs its own Code. Repeated: ", paste(unique(md$Code[duplicated(md$Code)]), collapse = ", "), call. = FALSE)
   }

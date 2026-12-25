@@ -1,0 +1,13 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). -->
+
+# Warnings
+
+```{r recorded_warnings, results='asis'}
+recorded_warnings <- scDAPP:::.recorded_warnings()
+if (length(recorded_warnings)) {
+  cat('Read these before using the results. They say what was left out or could not be done, and why.\n\n')
+  cat(scDAPP:::.warnings_as_list(recorded_warnings), sep = '')
+} else {
+  cat('There were no warnings.\n')
+}
+```

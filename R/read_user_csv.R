@@ -5,7 +5,8 @@
 #' Excel "Save As CSV" often omits the last newline (`incomplete final line
 #' found by readTableHeader`) and may write a UTF-8 BOM. This helper parses
 #' anyway, warns about the missing newline, strips a BOM, and drops trailing
-#' all-empty rows.
+#' all-empty rows. Columns are read as text, and turned into numbers where every
+#' value is a number. So groups called T and F stay text, and 001 keeps its zeros.
 #'
 #' @param path Path to a CSV file.
 #' @param ... Passed to [utils::read.csv()] (except `text`, which is set here).
@@ -34,7 +35,7 @@
 
   missing_nl <- !(raw[length(raw)] %in% as.raw(c(0x0A, 0x0D)))
   if (isTRUE(missing_nl)) {
-    warning(
+    .warn(
       "CSV does not end with a newline (common when exporting from Excel): ",
       path,
       ". Parsed the last row anyway. Re-save as CSV (UTF-8) so the file ends ",
@@ -52,7 +53,15 @@
     dots$stringsAsFactors <- FALSE
   }
   dots$text <- txt
+  as_text <- !"colClasses" %in% names(dots)
+  if (as_text) dots$colClasses <- "character"
   df <- do.call(utils::read.csv, dots)
+  if (as_text) {
+    df[] <- lapply(df, function(x) {
+      number <- utils::type.convert(x, as.is = TRUE)
+      if (is.numeric(number) && !any(grepl("^\\s*0[0-9]", x))) number else x
+    })
+  }
 
   if (nrow(df) > 0L) {
     empty <- vapply(

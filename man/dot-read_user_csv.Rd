@@ -17,6 +17,7 @@ A data.frame.
 \description{
 Excel "Save As CSV" often omits the last newline (\verb{incomplete final line found by readTableHeader}) and may write a UTF-8 BOM. This helper parses
 anyway, warns about the missing newline, strips a BOM, and drops trailing
-all-empty rows.
+all-empty rows. Columns are read as text, and turned into numbers where every
+value is a number. So groups called T and F stay text, and 001 keeps its zeros.
 }
 \keyword{internal}

@@ -1,0 +1,224 @@
+<!-- Used by the main report and by the report of subset_module(). Needs label_transfer_plots (from .label_transfer_plots()) and cluster_word. -->
+
+```{r labeltransfermessage_3, results='asis'}
+
+cat(if (cluster_word == 'integrated cluster') '# Integrated label transfer summary' else '# Label transfer summary')
+
+scDAPP:::.say('
+
+Above, we explored the integrated clusters. Here, we review the cell type scores from label transfer. The goal is to understand which cell types make up each cluster.
+
+Using label transfer, we can get a score for each cell type in the reference dataset. A high score is a confident match to one reference cell type. A low score is a match of low confidence and may represent a cell type that was not captured in the reference.
+
+Note that we apply a label transfer score cutoff of 0.3. If the cells are below this, they are marked as NA. These may represent cells missing from the reference.
+
+', cluster_word)
+
+```
+
+```{r summaryplots_int_print_celltypes, fig.keep='all', message=FALSE, results='asis', fig.height=10, fig.width=10}
+
+
+plotlab <- "
+
+
+## Heatmap of cell type label transfer scores with integrated clusters
+
+Here we plot the label transfer scores, which are used to predict cell types from the reference single-cell RNAseq dataset. The values are scaled, allowing easy comparison across clusters.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$hm_ctscores)
+
+plotlab <- "
+
+
+## Dotplot of label transfer cell type scores with integrated clusters
+
+Here we plot the label transfer scores, which are used to predict cell types from the reference single-cell RNAseq dataset. The values are scaled, allowing easy comparison across clusters. It is very similar to the heatmap above.
+
+Dot color is the scaled average prediction score: blue is low, grey is the midpoint, and red is high. Dot size is how many cells in that cluster have a nonzero score. A large dot means the score is widespread; a small dot means few cells have a nonzero score. 
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$dp_ctscores)
+
+if (!is.null(label_transfer_plots$hm_refmarkers)) {
+plotlab <- "
+
+
+## Heatmap of reference cell type markers in integrated data
+
+Here we plot the top 5 markers of cell types as sorted by average log2 fold change, which are derived from the reference dataset. Since these are the top specific markers of each cell type in the reference, their expression pattern should match clusters with a high label transfer score for each given cell type, for example a cluster with high T cell score should express high T cell markers.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$hm_refmarkers)
+
+
+plotlab <- "
+
+
+## Heatmap of reference cell type markers averaged across clusters
+
+Here we plot the top 5 reference cell type markers by average log2 fold change, this time using the average cluster expression. The markers are derived from the reference dataset. Using averages allows us to easily see which clusters highly or lowly express the reference cell type markers.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$hm_refmarkers_avg)
+}
+
+plotlab <- "
+
+
+## UMAP of Top Scoring Celltype
+
+The top scoring celltype is plotted on the UMAP.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$d3_int)
+
+
+plotlab <- "
+
+
+## UMAP of label transfer prediction score
+
+The label transfer prediction score is plotted on the UMAP. This is a measure of confidence. Low scoring cells may indicate a new cell in the data that was not present in the reference.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$d4_int)
+
+plotlab <- "
+
+
+## Alluvial plot mapping between Louvain clusters to top celltypes
+
+This alluvial plot maps cluster labels to top celltype labels for each cell. This can be useful to identify general trends of celltype score per cluster.
+
+
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$ap_int_celltypes)
+
+plotlab <- "
+
+
+## Two-way table heatmap: integrated clusters vs top celltypes
+
+This heatmap shows the same cluster-to-celltype membership as the alluvial plot above, as cell counts in a matrix colored by within-row proportion.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+print(label_transfer_plots$twt_int_celltypes)
+
+plotlab <- '
+
+
+## Table showing cluster-celltype mapping
+
+We apply an ad-hoc method to extend the label transfer from individual cells (default) across entire clusters. We do this by taking the average score of each cell type score in the cluster and choosing the max. This can help simplify the analysis and can be less noisy by sharing information across cells, but may also hide intra-cluster variability, such as particular sub-clusters which may correspond to distinct cell sub-types.
+
+We also apply a thresholding approach such that clusters with a max score of less than 0.3 are considered non-transferrable and marked as NA (not applicable). These may reflect clusters of cells which are not in the reference dataset.
+Additionally, clusters with a score between 0.3 - 0.5 are marked with the suffix "_putative" to indicate the somewhat uncertain status. All cluster markers should be carefully inspected and checked for cell type, independently of the label transfer results.
+
+'
+
+scDAPP:::.say(plotlab, cluster_word)
+
+clustmaxprint <- label_transfer_plots$clustmaxdf
+clustmaxprint$score <- round(clustmaxprint$score, digits = 5)
+print(knitr::kable(clustmaxprint))
+
+plotlab <- "
+
+
+## UMAP of cluster-celltype mapping
+
+As described above, we extend the label transfer prediction from individual cells to whole clusters in order to denoise and simplify the analysis. Here, rather than plotting the individual cell predictions, we plot the cluster-level predictions.
+
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+
+print(label_transfer_plots$d5)
+
+
+
+
+
+#CELLTYPE FEATUREPLOTS
+
+plotlab <- "
+
+
+## Reference cell types plotted for integrated data for all cell types
+
+Here we plot a summary panel to analyze the label transfer scores for each cell type in detail. To help identify which cluster strongly matches the cell type, the scores are plotted as Violin Plots.
+
+
+"
+
+scDAPP:::.say(plotlab, cluster_word)
+
+
+template_int_celltypes <- "
+
+
+### %s
+
+
+"
+
+invisible(
+  
+  for( i in c(1:length(label_transfer_plots$ctplots_int)) ){
+    
+    ct = names(label_transfer_plots$ctplots_int)[i]
+    
+    cat(sprintf(template_int_celltypes, ct))
+    
+    thisct_plots <- label_transfer_plots$ctplots_int[[i]]
+    
+    print(thisct_plots$vct)
+    
+    
+    
+    
+  }
+  
+)
+
+# this plot keeps the whole object
+suppressWarnings(rm(thisct_plots, clustmaxprint))
+```

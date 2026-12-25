@@ -32,7 +32,12 @@ subset_module(
   stability_workernum = NULL,
   render_html = TRUE,
   verbose = TRUE,
-  saving_algorithm = "qs2"
+  saving_algorithm = "qs2",
+  crossconditionDE_padj_thres = NULL,
+  crossconditionDE_lfc_thres = NULL,
+  crossconditionDE_min.pct = NULL,
+  crossconditionDE_min.cells = 10L,
+  pathway_padj_thres = 0.1
 )
 }
 \arguments{
@@ -103,11 +108,21 @@ default: \code{EdgeR-LRT} when \code{Pseudobulk_mode} is \code{TRUE},
 
 \item{stability_workernum}{Workers across bootstrap replicates. \code{NULL} uses \code{workernum}.}
 
-\item{render_html}{Write \code{subset_module_report.html} in \code{outdir}.}
+\item{render_html}{Write \code{subset_module_report.html} in \code{outdir}. It has the
+sections of the main pipeline report for the analyses that were run. If the
+report cannot be made, a warning is given and the results are still returned.}
 
 \item{verbose}{Print progress.}
 
 \item{saving_algorithm}{\code{"qs2"} or \code{"rds"}.}
+
+\item{crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct}{Cutoffs for calling
+DEGs. \code{NULL} uses \code{crosscondition_de_threshold_defaults()}.}
+
+\item{crossconditionDE_min.cells}{Pseudobulk only: a sample is used in a subset
+cluster if it has at least this many of its cells. Default 10.}
+
+\item{pathway_padj_thres}{Adjusted P value cutoff for GSEA and ORA. Default 0.1.}
 }
 \value{
 List with the subset object, new cluster column, stability results,

@@ -17,7 +17,7 @@ for (test in c("EdgeR-LRT", "EdgeR-QLF", "DESeq2")) test_that(paste(test, "keeps
   expect_setequal(has$drug_WT, c("cluster_1", "cluster_3")); expect_setequal(has$drug_KO, c("cluster_1", "cluster_2")); expect_setequal(has$drug_KO_C, c("cluster_1", "cluster_2"))
   expect_equal(has$interaction, "cluster_1"); expect_equal(has$interaction_C, "cluster_1"); expect_setequal(has$KO_in_vehicle, c("cluster_1", "cluster_3"))
   expect_truth(de)
-  expect_match(attr(de, "warnings"), "'interaction' has no results for cluster 2: fewer than two samples in Vehicle_WT", all = FALSE)
+  expect_match(attr(de, "warnings"), "'interaction' has no results for cluster_2: fewer than two samples in Vehicle_WT", all = FALSE)
 })
 
 test_that("two samples are needed in the groups compared, not overall", {
@@ -25,7 +25,7 @@ test_that("two samples are needed in the groups compared, not overall", {
   de <- run_de(few, md, comps[1:2, ])
   expect_setequal(de$cluster[de$label == "drug_WT"], c("cluster_2", "cluster_3"))
   expect_true("cluster_1" %in% de$cluster[de$label == "KO_in_vehicle"])
-  expect_match(attr(de, "warnings"), "'drug_WT' has no results for cluster 1: fewer than two samples in Drug", all = FALSE)
+  expect_match(attr(de, "warnings"), "'drug_WT' has no results for cluster_1: fewer than two samples in Drug", all = FALSE)
 })
 
 test_that("one cluster is enough", {

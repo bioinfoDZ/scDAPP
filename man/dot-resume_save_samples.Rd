@@ -2,11 +2,11 @@
 % Please edit documentation in R/pipeline_resume.R
 \name{.resume_save_samples}
 \alias{.resume_save_samples}
-\title{Save per-sample Seurat objects + QC report state; mark samples OK.}
+\title{Keep the per-sample Seurat objects and the filtering results, and mark the samples stage as done.}
 \usage{
 .resume_save_samples(
   outdir,
-  sobjlist,
+  sample_files,
   aflist,
   mdlist,
   fingerprint,
@@ -14,7 +14,13 @@
   nthreads = 1L
 )
 }
+\arguments{
+\item{sample_files}{Files of the processed samples, named with their Codes. They are moved.}
+}
+\value{
+The new files.
+}
 \description{
-Save per-sample Seurat objects + QC report state; mark samples OK.
+Keep the per-sample Seurat objects and the filtering results, and mark the samples stage as done.
 }
 \keyword{internal}

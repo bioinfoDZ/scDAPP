@@ -24,7 +24,7 @@ comps <- read.csv("PATH/TO/comps.csv")
 
 The object needs `Code` and `Condition`. If your columns have other names, pass `sample_column` and `condition_column`.
 
-`Pseudobulk_mode = TRUE` uses propeller, pseudobulk DE (EdgeR-LRT unless you set `DE_test`), and Milo. `FALSE` uses a chi-square composition test and Wilcoxon, and skips Milo. GSEA runs by default. ORA stays off unless `run_ora = TRUE`. Both wrappers use these arguments the same way.
+`Pseudobulk_mode = TRUE` uses propeller, pseudobulk DE (EdgeR-LRT unless you set `DE_test`), and Milo. `FALSE` uses a chi-square composition test and Wilcoxon, and skips Milo. GSEA runs by default. ORA stays off unless `run_ora = TRUE`. The cutoffs for DEGs and pathways are `crossconditionDE_padj_thres`, `crossconditionDE_lfc_thres`, `crossconditionDE_min.pct` and `pathway_padj_thres`, with the same defaults as the pipeline. In pseudobulk mode, a sample is used in a group of cells if it has at least `crossconditionDE_min.cells` of them there (default 10). Both wrappers use these arguments the same way.
 
 ## Cell types without reclustering
 
@@ -50,16 +50,20 @@ cmp$de_results
 cmp$composition
 ```
 
+Cells without a value in that column are left out, and a warning says how many. Milo uses the number of PCs that the clusters of the object were made with. The pipeline records it in the object, and in older objects it is read from the name of the cluster column, such as `RISC_Louvain_npc30_res0.5`. Set `pcs_int` to use another number.
+
 Files go in `outdir`, using the same folder names as `multisample_integration/` in a pipeline run:
 
 - `comparative_module_report.html`
 - `compositional_proportion_analysis/`
-- `differentialexpression_crosscondition/`
+- `differentialexpression_crosscondition/`, with the figures of each comparison in `plots/` when the report is made
 - `pathwayanalysis_crosscondition/`
 - `differential_abundance_Milo/` when Milo runs
 - `overrepresentation_pathway_analysis/` when `run_ora = TRUE`
 
-The return value holds the object, the grouping column, and the module results (`cmp$de_results`, `cmp$composition`, `cmp$pathways`, `cmp$milo`).
+The report has the same sections, figures and tables as the main pipeline report, for the parts this function runs: UMAPs, composition, Milo, differential expression and pathways. A line at the top names the analyses that were not part of the run.
+
+The return value holds the object, the grouping column, and the module results (`cmp$de_results`, `cmp$composition`, `cmp$pathways`, `cmp$milo`). `cmp$html` is the path of the report. If the report cannot be made, the function gives a warning, `cmp$html` is `NULL`, and the results are still returned. The same holds for `subset_module()`.
 
 ## Subclustering with `subset_module()`
 
@@ -108,10 +112,12 @@ Files go in `outdir`, using the same folder names as `multisample_integration/` 
 - `data_objects/subset_object.qs2` (`saving_algorithm = "RDS"` writes `.rds`)
 - `cluster_stability/` when PC or resolution is `"auto"`
 - `compositional_proportion_analysis/`
-- `differentialexpression_crosscondition/`
+- `differentialexpression_crosscondition/`, with the figures of each comparison in `plots/` when the report is made
 - `pathwayanalysis_crosscondition/`
 - `differential_abundance_Milo/` when Milo runs
 - `overrepresentation_pathway_analysis/` when `run_ora = TRUE`
+
+The report again has the sections of the main pipeline report. It adds the stability sweep when PC or resolution is `"auto"`, and the label transfer section when the object has a `predictions` assay. Marker genes of the new clusters are not computed.
 
 The return value also holds the subset object, the new cluster column, and the module results (`sub$de_results`, `sub$composition`, `sub$pathways`, `sub$milo`).
 

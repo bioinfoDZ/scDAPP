@@ -31,12 +31,12 @@ test_that("each group keeps its color in every plot", {
   expect_equal(scDAPP:::.side_colors(rows$two$view, col), unname(col$Condition[c("Drug_KO", "Vehicle_KO")]))
   expect_equal(scDAPP:::.side_colors(rows$baseline$view, col), unname(col$Genotype[c("KO", "WT")]))
   expect_equal(scDAPP:::.side_colors(rows$batch$view, col), unname(col$Batch[c("b2", "b1")]))
-  umap <- scDAPP:::.subset_dimplots(scDAPP:::.apply_sample_metadata(obj, base), "seurat_clusters", "umap")$condition
+  umap <- scDAPP:::.umap_plots(scDAPP:::.apply_sample_metadata(obj, base), "seurat_clusters", "umap", col)$condition
   drawn <- unique(ggplot2::layer_data(umap)$colour); expect_setequal(toupper(drawn), toupper(unname(col$Condition)))
 })
 
 test_that("the pseudobulk heatmap shows all samples, with a Condition bar unless a column is a copy of it", {
-  de <- data.frame(gene_symbol = paste0("g", 1:4), logFC = c(2, 1, -1, -2), PValue = 0.01); for (s in base$Code) de[[paste0("rawcounts_", s)]] <- 1:4 * nchar(s) + as.integer(sub("s", "", s))
+  de <- data.frame(gene_symbol = paste0("g", 1:4), logFC = c(2, 1, -1, -2), PValue = 0.01); for (s in base$Code) de[[paste0("normcounts_", s)]] <- 1:4 * nchar(s) + as.integer(sub("s", "", s))
   bars <- function(f, md = base) { h <- plot_crosscondition_design_heatmaps(de, md, f)$all; expect_equal(ncol(h@matrix), nrow(md)); names(h@top_annotation@anno_list) }
   expect_equal(bars("~ Treatment * Genotype"), c("Treatment", "Genotype", "Condition")); expect_equal(bars("~ Condition + Batch"), c("Condition", "Batch"))
   expect_equal(bars("~ Treatment", transform(base, Condition = Treatment)), "Treatment")
@@ -72,7 +72,7 @@ test_that("long titles and names break into lines instead of being cut off, and 
   expect_equal(paste(wrap(long, 40), collapse = ""), long); expect_lte(max(nchar(wrap(long, 40))), 41)
   expect_equal(wrap(c("", "NoPlaceToBreakThisName"), 10), c("", "NoPlaceToBreakThisName")); expect_null(scDAPP:::.wrap_title(NULL, 10)); expect_equal(scDAPP:::.wrap_title(c("a b", "c"), 2), "a\nb\nc")
   title <- function(p) max(nchar(strsplit(p, "\n")[[1]]))
-  de <- data.frame(gene_symbol = paste0("g", 1:4), logFC = c(2, 1, -1, -2), PValue = 0.01); for (s in base$Code) de[[paste0("rawcounts_", s)]] <- 1:4
+  de <- data.frame(gene_symbol = paste0("g", 1:4), logFC = c(2, 1, -1, -2), PValue = 0.01); for (s in base$Code) de[[paste0("normcounts_", s)]] <- 1:4
   expect_lte(title(plot_crosscondition_design_heatmaps(de, base, "~ Condition", contrast, long, "cluster_1")$all@column_title), 56)
   dots <- plot_crosscondition_deg_dotplot(obj, paste0("g", 1:4), c0 = "Vehicle_WT", c1 = "Drug_KO", assay = "RNA", title = paste0(long, ": cluster_1"))
   expect_lte(title(dots$labels$title), 51); expect_equal(gsub("\n", " ", dots$labels$title), paste0(long, ": cluster_1"))
@@ -103,4 +103,37 @@ test_that("composition heatmaps grow with the number of clusters and long sample
   expect_equal(h(tab(7, 10)), 7); expect_equal(h(NULL), 7); expect_gt(h(tab(30, 10)), 8); expect_gt(h(tab(18, 42)), h(tab(18, 10)) + 2); expect_equal(h(tab(200, 42)), 20)
   size <- function(w, h) { grDevices::pdf(NULL, 7, 7); on.exit(grDevices::dev.off()); scDAPP:::.write_in_cells(matrix(0.25))(1, 1, grid::unit(0.5, "npc"), grid::unit(0.5, "npc"), grid::unit(w, "points"), grid::unit(h, "points"), "white")$gp$fontsize }
   expect_equal(size(50, 30), 10); expect_equal(size(14.7, 30), 7); expect_equal(size(50, 5.5), 5)
+})
+
+test_that("the label transfer heatmap calls the clusters by their own names", {
+  o <- obj; o$seurat_clusters <- factor(unname(c("1" = "10", "2" = "CD4 T", "3" = "B_cell")[as.character(o$seurat_clusters)]), levels = c("CD4 T", "10", "B_cell")); Seurat::Idents(o) <- o$seurat_clusters
+  best <- match(o$seurat_clusters, levels(o$seurat_clusters))   # the first cell type belongs to the first cluster, and so on
+  scores <- vapply(best, function(k) replace(c(T = 0.05, NK = 0.05, B = 0.05), k, 0.9), numeric(3)); rownames(scores) <- c("T", "NK", "B"); colnames(scores) <- colnames(o)
+  o[["predictions"]] <- Seurat::CreateAssayObject(data = rbind(scores, max = 0.9)); o$top_celltype_thresholded <- rownames(scores)[best]; o$top_celltype_call_seurat_score <- 0.9
+  p <- quiet(scDAPP:::.label_transfer_plots(o, data.frame(cluster = levels(o$seurat_clusters), score = 0.9, label = c("T", "NK", "B"))))
+  m <- p$hm_ctscores@matrix
+  expect_equal(colnames(m), c("CD4 T", "cluster_10", "B_cell"))
+  expect_equal(unname(apply(m, 2, which.max)), match(c("T", "NK", "B"), rownames(m)))
+})
+
+test_that("the dot plot of pseudobulk DEGs shows the counts that were tested, not extreme corrected values", {
+  local_mocked_bindings(.finished_drawing = function(p) p, .package = "scDAPP")
+  md <- sim_metadata(Condition = c("WT", "KO"), n = 3); o <- sim_object(md, function(row) c(A = 2 * (row$Condition == "KO")), cells = 90); one <- data.frame(c0 = "WT", c1 = "KO", label = "KO_vs_WT"); de <- run_de(o, md, one)
+  x <- as.matrix(Seurat::GetAssayData(o, assay = "RNA", layer = "data")); x[paste0("g", 1:20), which(o$Condition == "WT")[1:5]] <- 15; o[["Integrated_RISC"]] <- quiet(Seurat::CreateAssayObject(data = x))
+  p <- quiet(scDAPP:::.de_report_plots(o, de, scDAPP:::.resolve_comparisons(one, md), "seurat_clusters", TRUE, "Integrated_RISC", "data", TRUE, crosscondition_de_threshold_defaults(TRUE), NULL, out_dir()))
+  d <- p$KO_vs_WT$clusters[[1]]$dots$data; ko <- d$id %in% md$Code[md$Condition == "KO"]; genes <- levels(droplevels(d$features.plot)); sub <- de[de$cluster == "cluster_1", ]
+  higher_in_ko <- vapply(genes, function(g) mean(d$avg.exp.scaled[d$features.plot == g & ko]) > mean(d$avg.exp.scaled[d$features.plot == g & !ko]), NA)
+  expect_gt(length(genes), 5); expect_equal(unname(higher_in_ko), sub$logFC[match(genes, sub$gene_symbol)] > 0)
+})
+
+test_that("the pseudobulk heatmaps show the direction of the test when samples differ in size", {
+  local_mocked_bindings(.finished_drawing = function(p) p, .package = "scDAPP")
+  md <- sim_metadata(Condition = c("WT", "KO"), n = 3); o <- sim_object(md, function(row) c(A = 1.2 * (row$Condition == "KO"), B = -1.2 * (row$Condition == "KO")), cells = 150, seed = 5); one <- data.frame(c0 = "WT", c1 = "KO", label = "KO_vs_WT")
+  o <- o[, o$Condition == "WT" | seq_len(ncol(o)) %% 4 == 0]; ko <- paste0("s", 4:6)   # the KO samples have a quarter of the cells, so their sums are lower for every gene
+  de <- run_de(o, md, one); p <- quiet(scDAPP:::.de_report_plots(o, de, scDAPP:::.resolve_comparisons(one, md), "seurat_clusters", TRUE, "RNA", "data", TRUE, crosscondition_de_threshold_defaults(TRUE), NULL, out_dir()))$KO_vs_WT$clusters[[1]]
+  m <- p$design$all@matrix; sub <- de[de$cluster == "cluster_1", ]; up <- sub$logFC[match(rownames(m), sub$gene_symbol)] > 0
+  expect_gt(sum(up), 5); expect_gt(sum(!up), 5); expect_equal(unname(rowMeans(m[, ko]) > rowMeans(m[, setdiff(colnames(m), ko)])), up)
+  rows <- data.frame(pathway = c("A", "B"), NES = c(2, -2)); rows$genes <- I(unname(sim_sets()[c("A", "B")])); counts <- scDAPP:::.add_sample_counts(sub, de, "cluster_1")
+  edge <- scDAPP:::.pathway_leading_edge_matrix(rows, counts, vapply(md$Code, scDAPP:::.design_heatmap_count_col, "", colnames_de = names(counts)))$mat
+  expect_equal(unname(rowMeans(edge[, 4:6]) > rowMeans(edge[, 1:3])), c(TRUE, FALSE))
 })

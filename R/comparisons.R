@@ -10,7 +10,7 @@
     replace(x, !nzchar(x), NA)
   })
   if ("c2" %in% names(comps) && !"c0" %in% names(comps)) {
-    warning("comps column 'c2' is deprecated; renamed to 'c0' (reference level).", call. = FALSE)
+    .warn("comps column 'c2' is deprecated; renamed to 'c0' (reference level).", call. = FALSE)
     names(comps)[names(comps) == "c2"] <- "c0"
   }
   columns <- c("c0", "c1", "formula", "contrast", "label")
@@ -252,6 +252,14 @@
       )
     }
   }
+  too_long <- nchar(labs, type = "bytes") > 200
+  if (any(too_long)) {
+    stop(
+      "comps$label is an output folder name, and can have at most 200 characters. Shorten the label of row ",
+      paste(which(too_long), collapse = ", "), ".",
+      call. = FALSE
+    )
+  }
   same_as(labs, "Duplicate comps labels")
   same_as(vapply(labs, .milo_file_stub, character(1)), "comps labels that become the same folder name")
   invisible(TRUE)
@@ -307,7 +315,7 @@
   for (row in resolved$rows) {
     n <- table(row$view$samples$group)
     if (any(n < 2L)) {
-      warning(
+      .warn(
         "'", row$label, "' has fewer than two samples in ", paste(names(n)[n < 2L], collapse = ", "),
         ". It will have no differential expression results.",
         call. = FALSE
@@ -372,6 +380,14 @@ preflight_comparisons <- function(sample_metadata, comps,
     stop("Please set comps, a data frame or a path to a csv file that lists the comparisons to make.", call. = FALSE)
   }
   resolved <- .resolve_comparisons(.as_input_table(comps, "comps"), sample_metadata, isTRUE(Pseudobulk_mode))
+  samples <- resolved$sample_metadata$Sample
+  if (anyDuplicated(samples)) {
+    stop(
+      "Sample names the input of each row in sample_metadata, so it cannot repeat: ",
+      paste(unique(samples[duplicated(samples)]), collapse = ", "),
+      call. = FALSE
+    )
+  }
   if (isTRUE(Pseudobulk_mode)) {
     .validate_comps_de_formulas(resolved$comps, DE_test)
     .check_pairing(resolved)

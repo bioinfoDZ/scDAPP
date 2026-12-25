@@ -17,7 +17,8 @@ milo_neighbourhood_da_module(
   milo_k_max = 100L,
   spatial_fdr = 0.1,
   n_report = 20L,
-  seed = 1L
+  seed = 1L,
+  group_label = "Integrated cluster"
 )
 }
 \arguments{
@@ -52,6 +53,9 @@ of columns in that reduction.}
 then absolute log fold change.}
 
 \item{seed}{Random seed for neighbourhood sampling. Default 1.}
+
+\item{group_label}{What the groups in \code{grouping_variable} are called on the
+axes of the plots.}
 }
 \value{
 A list with \code{run_info}, \code{size_plot}, \code{nhood_counts},
@@ -68,7 +72,9 @@ built once and reused for every comparison.
 }
 \details{
 Automatic \code{milo_k} is \code{min(5 * n_samples, milo_k_max, n_cells - 1)}.
-An integer \code{milo_k} replaces that value. Formulas with \code{(1|var)} are
+An integer \code{milo_k} replaces that value. Neighbourhoods start from a
+random 10\% of the cells, or 5\% from 30,000 cells on, as the miloR guide
+suggests. Formulas with \code{(1|var)} are
 fit with Milo's mixed model and \code{force = TRUE}, which needs a miloR with
 the paired-model fix of December 2026. If that model errors, the fit is
 repeated without \code{(1|var)} and a warning is issued. Log fold changes are

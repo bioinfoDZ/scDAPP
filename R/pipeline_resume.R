@@ -29,6 +29,10 @@
 
 .resume_stages <- c("samples", "stability", "integration")
 
+# Raise this when a change alters what a saved stage holds, so that stages saved before it are made again.
+# 2: cell ids of the RISC sweep, clusters of inputs with a Cluster column, default assay of hashed inputs.
+.resume_cache_version <- 2L
+
 .resume_downstream_stages <- function(stage) {
   idx <- match(stage, .resume_stages)
   if (is.na(idx)) {
@@ -83,6 +87,31 @@
   as.character(x)
 }
 
+# A hash of the cells and their counts. Saved clusterings and integrations are only used for the same cells.
+# mdlist: a list of cell metadata, such as one data frame per sample.
+.resume_cells_key <- function(mdlist) {
+  .resume_digest(lapply(unname(mdlist), function(md) list(cells = rownames(md), counts = md$nCount_RNA)))
+}
+
+# Size and a hash of the first and last megabyte of each input file, to notice new data at the same path.
+# The date is left out, because copying a file or refreshing it on a cluster changes it.
+.resume_files_key <- function(files) {
+  piece <- tempfile()
+  on.exit(unlink(piece))
+  vapply(unname(files), function(f) {
+    size <- file.size(f)
+    con <- file(f, "rb", raw = FALSE)
+    ends <- readBin(con, "raw", 1e6)
+    if (size > 1e6) {
+      seek(con, max(1e6, size - 1e6))
+      ends <- c(ends, readBin(con, "raw", 1e6))
+    }
+    close(con)
+    writeBin(ends, piece)
+    paste(format(size, scientific = FALSE), tools::md5sum(piece))
+  }, character(1))
+}
+
 #' Sample metadata columns used in fingerprints.
 #' @keywords internal
 .resume_sample_key <- function(sample_metadata) {
@@ -119,10 +148,13 @@
     res_indi,
     use_labeltransfer,
     refdatapath = NULL,
-    m_reference = NULL
+    m_reference = NULL,
+    input_files = NULL
 ) {
   .resume_digest(list(
     stage = "samples",
+    cache_version = .resume_cache_version,
+    input_files = if (is.null(input_files)) NA_character_ else .resume_files_key(input_files),
     samples = .resume_sample_key(sample_metadata),
     datadir = as.character(datadir),
     input_seurat_obj = isTRUE(input_seurat_obj),
@@ -171,10 +203,13 @@
     risc_reference,
     RISC_louvain_neighbors,
     input_seurat_obj,
-    stability_outdir = NULL
+    stability_outdir = NULL,
+    cells = NULL
 ) {
   .resume_digest(.resume_fingerprint_with_autov2_rule(list(
     stage = "stability",
+    cache_version = .resume_cache_version,
+    cells = if (is.null(cells)) NA_character_ else cells,
     samples = .resume_sample_key(sample_metadata),
     integration_method = as.character(integration_method),
     pcs_int = as.character(pcs_int),
@@ -198,10 +233,13 @@
     res_int,
     risc_reference,
     RISC_louvain_neighbors,
-    input_seurat_obj
+    input_seurat_obj,
+    cells = NULL
 ) {
   .resume_digest(.resume_fingerprint_with_autov2_rule(list(
     stage = "integration",
+    cache_version = .resume_cache_version,
+    cells = if (is.null(cells)) NA_character_ else cells,
     samples = .resume_sample_key(sample_metadata),
     integration_method = as.character(integration_method),
     pcs_int = as.integer(pcs_int)[1],
@@ -256,6 +294,7 @@
   writeLines(fingerprint, mk)
   fps <- .resume_read_fingerprints(outdir, saving_algorithm)
   fps[[stage]] <- fingerprint
+  fps[["made_with"]][[stage]] <- as.character(utils::packageVersion("scDAPP"))
   .resume_write_fingerprints(outdir, fps, saving_algorithm)
   invisible(TRUE)
 }
@@ -288,8 +327,7 @@
   if (!file.exists(.resume_qc_report_path(outdir, saving_algorithm))) {
     return(FALSE)
   }
-  needed <- scdapp_object_path(file.path(sdir, sample_codes), saving_algorithm)
-  all(file.exists(needed))
+  all(file.exists(.object_files(sdir, sample_codes, saving_algorithm)))
 }
 
 #' @keywords internal
@@ -337,6 +375,11 @@
   if (!identical(fps[[stage]], fingerprint)) {
     return(FALSE)
   }
+  made_with <- fps[["made_with"]][[stage]]
+  now <- as.character(utils::packageVersion("scDAPP"))
+  if (!is.null(made_with) && !identical(made_with, now)) {
+    message("Pipeline resume: the saved ", stage, " stage was made with scDAPP ", made_with, ", and this is ", now, ".")
+  }
   if (identical(stage, "samples")) {
     return(.resume_samples_artifacts_ok(outdir, sample_codes, saving_algorithm))
   }
@@ -353,11 +396,13 @@
   FALSE
 }
 
-#' Save per-sample Seurat objects + QC report state; mark samples OK.
+#' Keep the per-sample Seurat objects and the filtering results, and mark the samples stage as done.
+#' @param sample_files Files of the processed samples, named with their Codes. They are moved.
+#' @return The new files.
 #' @keywords internal
 .resume_save_samples <- function(
     outdir,
-    sobjlist,
+    sample_files,
     aflist,
     mdlist,
     fingerprint,
@@ -366,17 +411,15 @@
 ) {
   sdir <- .resume_samples_dir(outdir)
   dir.create(sdir, recursive = TRUE, showWarnings = FALSE)
-  codes <- names(sobjlist)
-  if (is.null(codes)) {
-    stop("sobjlist must be a named list of Seurat objects.", call. = FALSE)
-  }
-  for (code in codes) {
-    write_scdapp_object(
-      sobjlist[[code]],
-      file.path(sdir, code),
-      saving_algorithm = saving_algorithm,
-      nthreads = nthreads
-    )
+  saved <- .object_files(sdir, names(sample_files), saving_algorithm)
+  # Moved, not written again. That fails between two disks, so then they are copied.
+  for (code in names(sample_files)) {
+    if (!suppressWarnings(file.rename(sample_files[[code]], saved[[code]]))) {
+      if (!file.copy(sample_files[[code]], saved[[code]], overwrite = TRUE)) {
+        stop("Could not save the processed sample ", code, " in ", sdir, ".", call. = FALSE)
+      }
+      unlink(sample_files[[code]])
+    }
   }
   write_scdapp_object(
     list(aflist = aflist, mdlist = mdlist),
@@ -387,21 +430,12 @@
   .resume_invalidate_from(outdir, "stability", saving_algorithm)
   .resume_mark_ok(outdir, "samples", fingerprint, saving_algorithm)
   message("Pipeline resume: saved samples cache under ", .resume_root(outdir))
-  invisible(TRUE)
+  saved
 }
 
-#' @keywords internal
-.resume_load_samples <- function(outdir, sample_codes, saving_algorithm = "qs2", nthreads = 1L) {
-  sdir <- .resume_samples_dir(outdir)
-  sobjlist <- lapply(sample_codes, function(code) {
-    read_scdapp_object(
-      scdapp_object_path(file.path(sdir, code), saving_algorithm),
-      nthreads = nthreads
-    )
-  })
-  names(sobjlist) <- sample_codes
-  qc <- read_scdapp_object(.resume_qc_report_path(outdir, saving_algorithm), nthreads = nthreads)
-  list(sobjlist = sobjlist, aflist = qc$aflist, mdlist = qc$mdlist)
+# The filtering results of the samples, without the Seurat objects.
+.resume_load_qc <- function(outdir, saving_algorithm = "qs2", nthreads = 1L) {
+  read_scdapp_object(.resume_qc_report_path(outdir, saving_algorithm), nthreads = nthreads)
 }
 
 #' Rebuild auto_selection from a completed stability_outdir.
@@ -430,17 +464,6 @@
     selected_risc_reference = if (!is.null(sel)) sel$selected_code else NULL,
     risc_reference_selection = sel
   )
-}
-
-#' Unlink RawOuts when stability fingerprint mismatches.
-#' @keywords internal
-.resume_invalidate_stability_rawouts <- function(stability_outdir) {
-  raw <- file.path(stability_outdir, "RawOuts")
-  if (dir.exists(raw)) {
-    unlink(raw, recursive = TRUE)
-    message("Pipeline resume: removed stale RawOuts under ", raw)
-  }
-  invisible(TRUE)
 }
 
 #' Copy resume sample RDS into tmpobjdir for update_indi_objects / Seurat int.

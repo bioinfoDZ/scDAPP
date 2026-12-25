@@ -5,11 +5,9 @@ output:
   html_document:
     toc: true
     toc_float: true
-    toc_depth: 3
+    toc_depth: 5
     number_sections: true
     df_print: kable
-params:
-  report_rds: NULL
 ---
 
 ```{css toc-float-horizontal, echo=FALSE}
@@ -41,161 +39,50 @@ params:
 ```
 
 ```{r setup, echo=FALSE, message=FALSE}
-knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, fig.width = 8, fig.height = 6)
+# comparative_module() puts the results in the environment of this report, see .module_report_data().
+# The sections below are the ones of the main report.
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE, results = 'hold', fig.width = 7, fig.height = 7)
 suppressPackageStartupMessages({
   library(ggplot2)
-  library(knitr)
+  library(ComplexHeatmap)
 })
-if (requireNamespace("ComplexHeatmap", quietly = TRUE)) {
-  suppressPackageStartupMessages(library(ComplexHeatmap))
-}
-if (is.null(params$report_rds) || !nzchar(params$report_rds) || !file.exists(params$report_rds)) {
-  stop("comparative report is missing report_rds.")
-}
-report <- readRDS(params$report_rds)
-
-print_plot <- function(x) {
-  if (is.null(x)) return(invisible(NULL))
-  if (inherits(x, "gg") || inherits(x, "Heatmap") || inherits(x, "patchwork")) {
-    print(x)
-    return(invisible(NULL))
-  }
-  if (inherits(x, "HeatmapList")) {
-    ComplexHeatmap::draw(x)
-    return(invisible(NULL))
-  }
-  invisible(NULL)
-}
 ```
 
-# Comparison
+# Comparisons
 
 ```{r comparison-definition, results='asis'}
 cat(sprintf(
-  "Parent method: **%s**. Cells are grouped by `%s` (%s groups). The object has %s cells from %s samples. Pseudobulk mode: %s.\n",
-  report$method,
-  report$grouping_variable,
-  report$n_groups,
-  report$n_cells,
-  report$n_samples,
-  if (isTRUE(report$pseudobulk)) "yes" else "no"
+  "This report compares conditions within existing groups of cells: the %s groups in the metadata column `%s`. In the text and plots below, each of these groups is called a cluster or a cell group. The object has %s cells from %s samples, and its integration method is **%s**. %s\n\n",
+  nrow(globalcomposition$cellstab), grouping_variable, format(n_cells, big.mark = ","), n_samples, method,
+  if (Pseudobulk_mode) "The tests use pseudobulk counts per sample." else "The tests compare single cells, without using replicates."
 ))
+if (length(not_run)) cat("Not part of this run: ", paste(not_run, collapse = ", "), ".\n\n", sep = "")
 ```
 
 ```{r comparisons-table, results='asis'}
-cat("Positive and negative say what the two directions of each result mean. Up and Down are used when a comparison is not one group against another, such as an interaction.\n\n")
-print(knitr::kable(report$comparisons))
+cat("The last two columns say what a positive and a negative result mean. Up and Down are used when a comparison is not one group against another, such as an interaction or a trend with age.\n\n")
+print(knitr::kable(comparison_table))
 ```
 
-# Embedding
+# UMAPs
 
-```{r dimplots, fig.width=8, fig.height=6}
-if (!is.null(report$dimplots$clusters)) {
-  print_plot(report$dimplots$clusters)
-}
-if (!is.null(report$dimplots$condition)) {
-  print_plot(report$dimplots$condition)
-}
-if (!is.null(report$dimplots$code)) {
-  print_plot(report$dimplots$code)
-}
+```{r, child = if (!is.null(umap_plots)) scDAPP:::.report_section("umap")}
 ```
 
-# Composition
-
-```{r composition, fig.width=8, fig.height=scDAPP:::.composition_fig_height(report$composition$globalcomposition$proptab)}
-comp <- report$composition
-if (!is.null(comp$globalcomposition$hmprop)) {
-  print_plot(comp$globalcomposition$hmprop)
-}
-if (!is.null(comp$composition_plots)) {
-  for (nm in names(comp$composition_plots)) {
-    print_plot(comp$composition_plots[[nm]])
-  }
-}
+```{r, child = scDAPP:::.report_section("composition")}
 ```
 
-```{r composition-table, results='asis'}
-comp <- report$composition
-if (is.data.frame(comp$composition_results) && nrow(comp$composition_results)) {
-  print(knitr::kable(utils::head(comp$composition_results, 30)))
-}
+```{r, child = if (run_MILO) scDAPP:::.report_section("milo")}
 ```
 
-# Differential expression
-
-```{r de-table, results='asis'}
-de <- report$de_top
-if (is.null(de) || !is.data.frame(de) || !nrow(de)) {
-  cat("Differential expression returned no genes.\n")
-} else {
-  cat("Top genes per group by absolute log fold change.\n\n")
-  cols <- intersect(
-    c("label", "cluster", "gene_symbol", "gene", "logFC", "avg_log2FC", "PValue", "p_val", "FDR", "p_val_adj"),
-    colnames(de)
-  )
-  show <- if (length(cols)) de[, cols, drop = FALSE] else de
-  print(knitr::kable(utils::head(show, 40)))
-}
+```{r, child = scDAPP:::.report_section("de")}
 ```
 
-# Milo
-
-```{r milo, results='asis', fig.width=8, fig.height=6}
-milo <- report$milo
-if (is.null(milo)) {
-  cat("Milo was not run.\n")
-} else {
-  print_plot(milo$size_plot)
-  if (is.list(milo$comparisons)) {
-    for (nm in names(milo$comparisons)) {
-      one <- milo$comparisons[[nm]]
-      cat("\n\n## ", nm, "\n\n", sep = "")
-      if (isTRUE(one$skipped)) {
-        cat("Skipped: ", one$skip_reason, "\n", sep = "")
-      } else {
-        print_plot(one$beeswarm)
-        print_plot(one$graph)
-        print_plot(one$ma)
-      }
-    }
-  }
-}
+```{r, child = if (!is.null(pathway_results)) scDAPP:::.report_section("pathway")}
 ```
 
-# Pathways
-
-```{r pathways, results='asis', fig.width=8, fig.height=9}
-pw <- report$pathways
-if (is.null(pw)) {
-  cat("Pathway analysis was not run.\n")
-} else if (is.data.frame(pw$pathway_results)) {
-  cat("GSEA summary dot plots. Per-cluster tables are written under the pathway output directory.\n\n")
-  labels <- unique(as.character(pw$pathway_results$label))
-  for (lab in labels) {
-    cat("\n\n## ", lab, "\n\n", sep = "")
-    figs <- scDAPP::pathway_comparison_figures(pw$pathway_results, label = lab)
-    cats <- figs$summary
-    if (is.list(cats)) {
-      for (cat_name in names(cats)) {
-        cat("\n\n### ", cat_name, "\n\n", sep = "")
-        print_plot(cats[[cat_name]])
-      }
-    }
-    rm(figs)
-  }
-}
+```{r, child = if (!is.null(ora_results)) scDAPP:::.report_section("ora")}
 ```
 
-# ORA
-
-```{r ora, results='asis'}
-ora <- report$ora
-if (is.null(ora)) {
-  cat("ORA was not run.\n")
-} else if (is.data.frame(ora) && nrow(ora)) {
-  print(knitr::kable(utils::head(ora, 30)))
-} else {
-  cat("ORA returned no rows.\n")
-}
+```{r, child = scDAPP:::.report_section("warnings")}
 ```

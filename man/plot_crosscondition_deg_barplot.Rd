@@ -14,7 +14,8 @@ plot_crosscondition_deg_barplot(
 }
 \arguments{
 \item{numdegs}{matrix from \code{count_crosscondition_degs()} or a data.frame
-with a cluster column and two count columns for \code{c0} and \code{c1}.}
+with a cluster column and two count columns for \code{c0} and \code{c1}.
+Clusters with \code{NA} in both are labeled "not tested".}
 
 \item{c0}{name of the group with negative logFC, or \code{"Down"}.}
 

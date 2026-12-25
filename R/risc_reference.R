@@ -295,14 +295,17 @@
   ncore <- max(1L, as.integer(ncore)[1])
   seed <- as.integer(seed)[1]
   force(Std.cut)
+  # A small sample has fewer PCs and neighbors than asked for, as in .risc_inplot_reference_scores()
+  n_cells <- vapply(risclist, function(x) ncol(x@assay$logcount), integer(1))
+  npc <- min(npc, length(var0) - 1L, max(2L, min(n_cells) - 1L))
   if (minpc >= npc) {
     minpc <- npc
   }
-  bin0 <- as.integer(seq(minpc, npc, length.out = bin))
+  bin0 <- unique(as.integer(seq(minpc, npc, length.out = min(bin, npc - minpc + 1L))))
 
   use_par <- ncore > 1L && nset > 1L
   if (use_par) {
-    cl <- parallel::makeCluster(ncore)
+    cl <- .make_cluster(ncore)
     doParallel::registerDoParallel(cl)
     on.exit({
       try(parallel::stopCluster(cl), silent = TRUE)
@@ -353,7 +356,8 @@
     pvar <- PC0[[i]]$d^2 / sum(PC0[[i]]$d^2)
     pvar <- cumsum(pvar)
     cumvar[[i]] <- as.numeric(pvar)
-    stv_coef <- stats::glm(pvar ~ seq_len(npc), family = stats::poisson)$coefficients[2]
+    # The coefficients of a Poisson fit, as in RISC::InPlot(), without its warnings that shares are not counts
+    stv_coef <- stats::glm(pvar ~ seq_len(npc), family = stats::quasipoisson)$coefficients[2]
     stv_score[i] <- as.numeric(1 - (1 / npc - stv_coef) / (1 / npc))
   }
   ks_dev_scaled <- (1 - ks_dev) * (1 / max(1 - ks_dev))
@@ -369,9 +373,10 @@
       {
         set.seed(seed)
         v <- v_list[[i]]
-        k0 <- FNN::get.knn(v[, 1:j, drop = FALSE], k = neighbor, algorithm = algorithm)
+        nn <- min(neighbor, nrow(v) - 1L)
+        k0 <- FNN::get.knn(v[, 1:j, drop = FALSE], k = nn, algorithm = algorithm)
         ki <- data.frame(
-          NodStar = rep(seq_len(nrow(v)), neighbor),
+          NodStar = rep(seq_len(nrow(v)), nn),
           NodEnd = as.vector(k0$nn.index),
           stringsAsFactors = FALSE
         )
@@ -388,9 +393,10 @@
       j <- rep(bin0, each = nset)[idx]
       set.seed(seed)
       v <- v_list[[i]]
-      k0 <- FNN::get.knn(v[, 1:j, drop = FALSE], k = neighbor, algorithm = algorithm)
+      nn <- min(neighbor, nrow(v) - 1L)
+      k0 <- FNN::get.knn(v[, 1:j, drop = FALSE], k = nn, algorithm = algorithm)
       ki <- data.frame(
-        NodStar = rep(seq_len(nrow(v)), neighbor),
+        NodStar = rep(seq_len(nrow(v)), nn),
         NodEnd = as.vector(k0$nn.index),
         stringsAsFactors = FALSE
       )
@@ -536,7 +542,7 @@
     ks_mean[i] <- mean(ka)
     pvar <- PC0[[i]]$d^2 / sum(PC0[[i]]$d^2)
     pvar <- cumsum(pvar)
-    stv_coef <- stats::glm(pvar ~ seq_len(npc), family = stats::poisson)$coefficients[2]
+    stv_coef <- stats::glm(pvar ~ seq_len(npc), family = stats::quasipoisson)$coefficients[2]
     stv_score[i] <- 1 - (1 / npc - stv_coef) / (1 / npc)
   }
 

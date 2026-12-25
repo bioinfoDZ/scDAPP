@@ -18,7 +18,8 @@ de_across_conditions_module(
   crossconditionDE_padj_thres,
   crossconditionDE_lfc_thres,
   crossconditionDE_min.pct,
-  workernum = 1L
+  workernum = 1L,
+  crossconditionDE_min.cells = 10L
 )
 }
 \arguments{
@@ -63,6 +64,9 @@ column names for downstream code.}
 \item{crossconditionDE_min.pct}{numeric; minimum \code{pct.1} (up) or \code{pct.2} (down) to count as a DEG. If missing, 0.1 when pseudobulk, 0 when Wilcox. See \code{crosscondition_de_threshold_defaults()}.}
 
 \item{workernum}{integer; parallel workers for Dream (\code{BiocParallel}); default 1.}
+
+\item{crossconditionDE_min.cells}{integer, for pseudobulk only; a sample is used in a cluster if it has at
+least this many cells there. Default 10. With 1, every sample with cells is used.}
 }
 \value{
 A single harmonized data.frame with one row per gene x cluster x comparison. Metadata
@@ -70,10 +74,15 @@ columns: \code{label}, \code{formula}, \code{c0}, \code{c1}, \code{contrast},
 \code{up_label} and \code{down_label} (what a positive and a negative
 \code{logFC} are called), \code{cluster}; then DE statistics (\code{gene_symbol},
 \code{logFC}, \code{PValue}, \code{FDR}, \code{pct.1}, \code{pct.2},
-\code{pct.diff}, \code{pct.max}, \code{weight}, and optional count columns).
+\code{pct.diff}, \code{pct.max}, \code{weight}).
 \code{pct.1} and \code{pct.2} are blank when a comparison does not have two
 sides, such as an interaction; \code{pct.max} is then the highest share of
 expressing cells in any one group. \code{weight} is \eqn{-\log_{10}(p) \times \mathrm{sign}(log2FC)}.
+
+\code{attr(x, "untested")} lists the clusters without results (\code{label},
+\code{cluster}, \code{reason}). In pseudobulk mode, \code{attr(x, "counts")}
+has the \code{rawcounts} and \code{normcounts} of the samples, once per
+cluster. The CSV has them as columns.
 }
 \description{
 This is a modular component of the scDAPP scRNAseq pipeline. Perform DE analysis across conditions. Supports A vs B vs C pairwise (multiple conditions) comparisons. Options for Pseudobulk DE via EdgeR - LRT, DREAM (paired / mixed models), or old-school scRNAseq DE via wilcoxon test.

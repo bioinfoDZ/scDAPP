@@ -1,0 +1,294 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). Needs comps, comparisons, DEplots_comps (from .de_report_plots()), de_th, de_min_cells, de_test_phrase, de_plot_assay, Pseudobulk_mode, int_fig and cluster_word. -->
+
+# Differential expression across conditions
+
+
+Below we summarize the results of cross-condition differential expression (DE) analysis, for example KO vs WT, or disease vs healthy, or drugged vs control. As in single-cell data, we stratify the cross-condition DE by cluster. In other words, using the clusters defined above, we compare KO vs WT in cluster 1, cluster 2, and so on. For these types of analysis, it is recommended to have multiple biological replicates per condition.
+
+If multiple replicates are available, then the best way to take advantage of these is to use a "pseudobulk" strategy. This refers to an approach in which cells from each sample are pooled together, and bulk RNA-seq analysis methods are used to identify DE genes across conditions, as recommended by [Squair et al 2021 Nat Com.](https://www.nature.com/articles/s41467-021-25960-2)
+
+If replicates are not available, it is still possible to compare conditions with a single-cell test. Drawing conclusions from the results of this type of analysis is inherently limited as they constitute "N of 1" experiments, but can be considered as preliminary/pilot data.
+
+
+```{r de_test_used_text, results='asis'}
+
+
+if (isTRUE(Pseudobulk_mode)) {
+  detestused_text <- paste0(
+    "This analysis used ", de_test_phrase, ". ",
+    "First, cells are \"pseudobulked\", or combined, at the cluster level by adding up the gene UMI counts in all cells in each cluster for each replicate. The test is then applied to those sample-level counts.",
+    if (de_min_cells > 1) paste0(" A sample is left out of the test of a cluster if it has fewer than ", de_min_cells, " cells there. A cluster is not tested if a group then has fewer than two samples, or if too few samples are left for the model formula.")
+  )
+} else {
+  detestused_text <- paste0(
+    "This analysis used ", de_test_phrase, ". ",
+    "The normalized counts of each gene are compared between the cells of the two groups in each cluster."
+  )
+}
+
+
+cat(detestused_text)
+
+
+```
+
+```{r print_pwayanalysis_to_html,  fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=int_fig$comparison$height}
+
+compslen <- nrow(comps)
+
+for(compidx in c(1:compslen) ){
+  
+  
+  lab <- comps$label[compidx]
+  row <- comparisons[[lab]]
+  c1 <- row$view$up
+  c0 <- row$view$down
+  direction_text <- scDAPP:::.direction_text(row)
+  
+  # get the deplots
+  deplotlist <- DEplots_comps[[lab]]
+  
+  
+  complab <- "
+
+
+## %s
+
+
+"
+  
+  cat(sprintf(complab, lab))
+  
+  
+  
+  
+  
+  if(Pseudobulk_mode == T){
+    
+    plotlab <- "
+
+
+### Number of significant DEGs across conditions in each cluster
+
+Here we check number of differentially expressed genes (DEGs) after applying some statistical thresholds:
+    
+* Adjusted P value < %s
+
+* Log Fold Change > +/- %s
+
+* Proportion of cells expressing the gene > %s %s
+
+%s
+
+The first count column is genes with a negative log fold change, and the second is genes with a positive one.
+
+Finally, the thresholds above do not affect downstream results from pathway analysis, they are just meant to count the number of DEGs. Downstream usage of DEGs can use these thresholds, or you can choose other appropriate cutoffs.
+
+"
+    
+    cat(sprintf(
+      plotlab,
+      de_th$padj,
+      de_th$lfc,
+      de_th$min_pct,
+      if (row$view$two_sided) paste0('in ', c1, ' (pct.1) if log fold change is positive, or in ', c0, ' (pct.2) if it is negative') else 'in at least one of the groups that are compared (pct.max)',
+      direction_text
+    ))
+    
+  }
+  
+  if(Pseudobulk_mode == F){
+    
+    
+    plotlab <- "
+
+
+### Number of significant DEGs across conditions in each cluster
+
+Here we check number of differentially expressed genes (DEGs) after applying some statistical thresholds:
+    
+* Adjusted P value < %s
+
+* Log Fold Change > +/- %s
+
+%s
+
+The first count column is genes with a negative log fold change, and the second is genes with a positive one.
+
+Finally, the thresholds above do not affect downstream results from pathway analysis, they are just meant to count the number of DEGs. Downstream usage of DEGs can use these thresholds, or you can choose other appropriate cutoffs.
+
+"
+    
+    cat(sprintf(
+      plotlab,
+      de_th$padj,
+      de_th$lfc,
+      direction_text
+    ))
+    
+  }
+  
+  shown <- deplotlist$numdegs_kable
+  shown[is.na(shown)] <- 'not tested'
+  print(knitr::kable(shown, align = c('l', 'r', 'r')))
+  if (length(deplotlist$fewer_samples)) {
+    cat('\n\nTested without the samples that have too few cells in the cluster (number of samples used): ', paste(deplotlist$fewer_samples, collapse = ', '), '.\n\n', sep = '')
+  }
+  for (reason in unique(deplotlist$untested$reason)) {
+    cat('\n\nNot tested: ', paste(deplotlist$untested$cluster[deplotlist$untested$reason == reason], collapse = ', '), ' (', reason, ').\n\n', sep = '')
+  }
+  
+  
+  plotlab <- "
+
+
+### Diverging barplot of DEG counts per cluster
+
+This barplot summarizes the same DEG counts as the table above. Bars extending to the left are genes with a negative log fold change (%s); bars extending to the right are genes with a positive one (%s). All integrated clusters are shown, including those with zero significant DEGs and those that could not be tested.
+
+
+"
+  
+  scDAPP:::.say(sprintf(plotlab, c0, c1), cluster_word)
+  
+  print(deplotlist$deg_count_barplot)
+  
+  
+  
+  cat('\n\n\n')
+  
+  if (isTRUE(Pseudobulk_mode)) {
+    plotlab <- '
+### Per-cluster heatmaps of all DEGs
+
+To ensure the differential expression results are robust, it is helpful to inspect all DEGs by visualizing them in a heatmap. For each cluster, we show the DEGs at the single-cell level and as normalized pseudobulk counts for each sample, annotated by the variables in the model formula.
+
+
+
+'
+  } else {
+    plotlab <- paste0(
+      '
+### Per-cluster heatmaps of all DEGs
+
+To ensure the differential expression results are robust, it is helpful to inspect all DEGs by visualizing them in a heatmap. For each cluster, we show the DEGs at the single-cell level and as the mean of the ',
+      de_plot_assay,
+      ' values for each sample.
+
+
+
+'
+    )
+  }
+  
+  cat(plotlab)
+  if (!length(deplotlist$clusters)) {
+    cat("\n\nNo cluster had significant DEGs in this comparison, so there are no heatmaps.\n\n")
+  }
+  
+  for (clust in names(deplotlist$clusters)) {
+    clustplots <- deplotlist$clusters[[clust]]
+    
+    plotlab <- '
+#### %s
+
+
+'
+    
+    cat(sprintf(plotlab, clust))
+    
+    
+    if (!is.null(clustplots$cells)) {
+      plotlab <- paste0(
+        '
+##### Differentially Expressed Gene Heatmap for the cells in this cluster
+
+Here, we plot all significant DEGs for the cells of this cluster in the samples that are compared. ',
+        'In large clusters, evenly spaced cells from each group are drawn. ',
+        direction_text,
+        '
+
+
+'
+      )
+      cat(plotlab)
+      print(clustplots$cells)
+      cat('\n\n\n')
+    }
+
+
+    if (!is.null(clustplots$samples)) {
+      plotlab <- paste0(
+        '
+##### Differentially Expressed Gene Heatmap plotted after averaging ',
+        de_plot_assay,
+        ' values for samples for this cluster
+
+Here, we plot all significant DEGs after averaging the ',
+        de_plot_assay,
+        ' values for samples in this cluster. ',
+        direction_text,
+        '
+
+
+'
+      )
+      cat(plotlab)
+      print(clustplots$samples)
+      cat('\n\n\n')
+    }
+    
+    if (!is.null(clustplots$design)) {
+      plotlab <- '
+##### Pseudobulk heatmap annotated by the model formula
+
+Each column is one sample in the model, including samples that are not part of this comparison. The colors are the normalized pseudobulk counts (log1p), scaled for each gene. The bars above the heatmap are the variables in the formula, and Condition. The samples are ordered by the variables in the formula. A blocking factor, when the formula has one, is the first sort key. The logFC bar on the left is red when the coefficient is positive and blue when it is negative.
+
+
+'
+      cat(plotlab)
+      print(clustplots$design$all)
+      
+      if (!is.null(clustplots$design$top)) {
+        cat('\n\n\n')
+        plotlab <- '
+##### Top DEGs from the formula heatmap
+
+The heatmap above has more than 50 significant genes, so their names are hidden. This heatmap shows up to 25 genes in each direction, chosen by the smallest P value.
+
+
+'
+        cat(plotlab)
+        print(clustplots$design$top)
+      }
+      
+      cat('\n\n\n')
+    }
+    
+    
+    plotlab <- paste0('
+
+
+##### Top DEG DotPlot by sample (Code)
+
+This dotplot shows the top 10 upregulated and top 10 downregulated significant DEGs for this cluster. Sample Code is on the X axis and genes on the Y axis. The color is the average ', if (isTRUE(Pseudobulk_mode)) 'normalized RNA count' else paste(de_plot_assay, 'value'), ' of the cells of each sample, scaled per gene.
+
+
+')
+    
+    cat(plotlab)
+    
+    if (!is.null(clustplots$dots)) print(clustplots$dots)
+    
+    
+    cat('\n\n\n')
+    
+    
+  }
+  
+} # close comparisons loop
+
+suppressWarnings(rm(DEplots_comps, deplotlist, clustplots))
+
+
+```

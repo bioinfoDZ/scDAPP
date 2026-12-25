@@ -299,7 +299,7 @@
       verbose = verbose
     )
   }, error = function(e) {
-    warning(
+    .warn(
       "Bootstrap-", repi, " failed: ", conditionMessage(e),
       call. = FALSE
     )
@@ -348,7 +348,7 @@
     requested <- as.integer(pcs_int)[1]
     pcs_int <- .subset_cap_pc_values(requested, cap)[1]
     if (!identical(pcs_int, requested)) {
-      warning(
+      .warn(
         "pcs_int ", requested, " exceeds the subset PCA cap ", cap,
         ". Using ", pcs_int, ".",
         call. = FALSE
@@ -366,10 +366,15 @@
 
   dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
   rawoutsdir <- file.path(outdir, "RawOuts")
+  .stability_open_rawouts(rawoutsdir, list(
+    cache_version = .resume_cache_version,
+    cells = .resume_cells_key(list(obj@meta.data)),
+    engine = "reembed",
+    paramfield = paramfield,
+    propcells.perrep = propcells.perrep
+  ))
   globrefdir <- file.path(rawoutsdir, "GlobalReferenceClustering")
   bootstrapresdir <- file.path(rawoutsdir, "PerBootstrapClustering")
-  dir.create(globrefdir, recursive = TRUE, showWarnings = FALSE)
-  dir.create(bootstrapresdir, recursive = TRUE, showWarnings = FALSE)
 
   if (verbose) message("Subset re-embed: PCA on frozen Integrated_RISC")
   obj_pca <- .subset_reembed_prepare_pca(obj, max_pcs)
@@ -406,7 +411,7 @@
       )
     }
   } else {
-    cl <- parallel::makeCluster(n_workers, outfile = "")
+    cl <- .make_cluster(n_workers, outfile = "")
     doParallel::registerDoParallel(cl)
     .stability_cluster_register_workers(cl)
     parallel::clusterExport(
@@ -436,45 +441,12 @@
     parallel::stopCluster(cl)
   }
 
-  globref_l <- lapply(paramfield, function(params_i) {
-    f <- scdapp_object_path(file.path(globrefdir, params_i), saving_algorithm)
-    if (file.exists(f)) read_scdapp_object(f, nthreads = 1L) else NULL
-  })
-  names(globref_l) <- paramfield
-  globref_l <- globref_l[lengths(globref_l) > 0L]
-  paramfield <- paramfield[paramfield %in% names(globref_l)]
-  if (!length(paramfield)) {
-    stop("All subset re-embed reference clusterings failed.", call. = FALSE)
-  }
-
-  bootstrap_index <- do.call(rbind, lapply(reps, function(repi) {
-    data.frame(
-      Filename = paste0("Bootstrap-", repi, ".", paramfield),
-      BootstrapID = paste0("Bootstrap-", repi),
-      ParamID = paramfield,
-      stringsAsFactors = FALSE
-    )
-  }))
-  repres_flat <- lapply(bootstrap_index$Filename, function(fn) {
-    f <- scdapp_object_path(file.path(bootstrapresdir, fn), saving_algorithm)
-    if (file.exists(f)) read_scdapp_object(f, nthreads = 1L) else NULL
-  })
-  names(repres_flat) <- bootstrap_index$Filename
-  repres_flat <- repres_flat[lengths(repres_flat) > 0L]
-  if (!length(repres_flat)) {
-    stop(
-      "No subset bootstrap clusterings were saved. The subset may be too small for this PC grid.",
-      call. = FALSE
-    )
-  }
-  bsindex <- bootstrap_index[bootstrap_index$Filename %in% names(repres_flat), , drop = FALSE]
-
   if (verbose) message("Scoring subset re-embed stability")
   fulloutlist <- .compute_stability_metrics(
-    globref_l,
-    repres_flat,
-    bsindex,
+    rawoutsdir,
     paramfield,
+    length(reps),
+    saving_algorithm = saving_algorithm,
     verbose = verbose,
     stability_workernum = stability_workernum
   )
@@ -511,10 +483,11 @@
   if (resolved_id %in% fulloutlist$perparam_meanscores$params_i) {
     selected_params_i <- resolved_id
   }
-  ref <- globref_l[[selected_params_i]]
-  if (is.null(ref)) {
+  ref_file <- scdapp_object_path(file.path(globrefdir, selected_params_i), saving_algorithm)
+  if (!file.exists(ref_file)) {
     stop("Missing reference clustering for ", selected_params_i, ".", call. = FALSE)
   }
+  ref <- read_scdapp_object(ref_file, nthreads = 1L)
 
   plot_dir <- file.path(outdir, "plots")
   fulloutlist$plots <- tryCatch(
@@ -525,7 +498,7 @@
       save = TRUE
     ),
     error = function(e) {
-      warning("Subset stability plots failed: ", conditionMessage(e), call. = FALSE)
+      .warn("Subset stability plots failed: ", conditionMessage(e), call. = FALSE)
       NULL
     }
   )
@@ -629,7 +602,7 @@
   requested <- as.integer(pcs_int)[1]
   used <- .subset_cap_pc_values(requested, .stability_cap_pcs(requested, min_cells))[1]
   if (!identical(used, requested)) {
-    warning(
+    .warn(
       "pcs_int ", requested, " exceeds the smallest subset sample. Using ", used, ".",
       call. = FALSE
     )
@@ -676,48 +649,6 @@
   top$label[mid] <- paste0(top$top_label[mid], "_putative")
   top <- top[, c("cluster", "top_label", "score", "label"), drop = FALSE]
   list(means = means, summary = top)
-}
-
-.subset_de_top_table <- function(de_results, n = 10L) {
-  if (is.null(de_results) || !is.data.frame(de_results) || !nrow(de_results)) {
-    return(de_results)
-  }
-  lfc <- if ("logFC" %in% colnames(de_results)) {
-    "logFC"
-  } else if ("avg_log2FC" %in% colnames(de_results)) {
-    "avg_log2FC"
-  } else {
-    NULL
-  }
-  if (is.null(lfc) || !"cluster" %in% colnames(de_results)) {
-    return(utils::head(de_results, n))
-  }
-  key <- if ("label" %in% colnames(de_results)) {
-    paste(de_results$label, de_results$cluster, sep = "||")
-  } else {
-    as.character(de_results$cluster)
-  }
-  pieces <- lapply(split(de_results, key), function(df) {
-    df <- df[order(-abs(df[[lfc]])), , drop = FALSE]
-    utils::head(df, n)
-  })
-  out <- dplyr::bind_rows(pieces)
-  rownames(out) <- NULL
-  out
-}
-
-.subset_dimplots <- function(obj, cluster_column, reduction) {
-  list(
-    clusters = Seurat::DimPlot(
-      obj, reduction = reduction, group.by = cluster_column, label = TRUE, repel = TRUE
-    ),
-    condition = Seurat::DimPlot(
-      obj, reduction = reduction, group.by = "Condition", cols = obj@misc$scDAPP_colors$Condition
-    ),
-    code = Seurat::DimPlot(
-      obj, reduction = reduction, group.by = "Code"
-    )
-  )
 }
 
 .subset_record_misc <- function(obj, info) {
@@ -782,13 +713,20 @@
 #'   \code{Dream} (\code{Dream} requires \code{variancePartition} and a
 #'   \code{(1|var)} term in \code{comps$formula}). Single-cell choices are any
 #'   \code{test.use} value from \code{Seurat::FindMarkers} except \code{roc}.
+#' @param crossconditionDE_padj_thres,crossconditionDE_lfc_thres,crossconditionDE_min.pct Cutoffs for calling
+#'   DEGs. \code{NULL} uses \code{crosscondition_de_threshold_defaults()}.
+#' @param crossconditionDE_min.cells Pseudobulk only: a sample is used in a subset
+#'   cluster if it has at least this many of its cells. Default 10.
+#' @param pathway_padj_thres Adjusted P value cutoff for GSEA and ORA. Default 0.1.
 #' @param stability_numreps Bootstrap replicates when PC or resolution is \code{"auto"}.
 #' @param stability_sweep_maxPCs PC grid for auto selection.
 #' @param stability_sweep_res Resolution grid for auto selection.
 #' @param stability_propcells.perrep Cell fraction per bootstrap replicate.
 #' @param workernum Workers for integration, DE, and pathways.
 #' @param stability_workernum Workers across bootstrap replicates. \code{NULL} uses \code{workernum}.
-#' @param render_html Write \code{subset_module_report.html} in \code{outdir}.
+#' @param render_html Write \code{subset_module_report.html} in \code{outdir}. It has the
+#'   sections of the main pipeline report for the analyses that were run. If the
+#'   report cannot be made, a warning is given and the results are still returned.
 #' @param verbose Print progress.
 #' @param saving_algorithm \code{"qs2"} or \code{"rds"}.
 #' @return List with the subset object, new cluster column, stability results,
@@ -822,14 +760,25 @@ subset_module <- function(
     stability_workernum = NULL,
     render_html = TRUE,
     verbose = TRUE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    crossconditionDE_padj_thres = NULL,
+    crossconditionDE_lfc_thres = NULL,
+    crossconditionDE_min.pct = NULL,
+    crossconditionDE_min.cells = 10L,
+    pathway_padj_thres = 0.1
 ) {
+  .start_warning_log()
   if (missing(sobjint)) stop("Provide an integrated Seurat object.", call. = FALSE)
   if (missing(outdir) || !nzchar(as.character(outdir)[1])) {
     stop("Provide outdir.", call. = FALSE)
   }
   saving_algorithm <- normalize_saving_algorithm(saving_algorithm)
   dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+  outdir <- normalizePath(outdir)
+  cutoffs <- .module_cutoffs(
+    Pseudobulk_mode, crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct,
+    crossconditionDE_min.cells, pathway_padj_thres
+  )
   workernum <- as.integer(workernum)[1]
   if (is.na(workernum) || workernum < 1L) workernum <- 1L
   stability_workernum <- resolve_stability_workernum(workernum, stability_workernum)
@@ -1008,9 +957,11 @@ subset_module <- function(
     comps = comps,
     outdir = outdir,
     grouping_variable = cluster_col,
+    cluster_word = "subset cluster",
     cfg = cfg,
     Pseudobulk_mode = Pseudobulk_mode,
     DE_test = DE_test,
+    cutoffs = cutoffs,
     species = species,
     run_pathways = run_pathways,
     run_ora = run_ora,
@@ -1026,59 +977,36 @@ subset_module <- function(
   ora <- comparative$ora
   milo <- comparative$milo
 
-  reduction <- if (!reintegrate) "umap" else cfg$umap_reduction
-  dimplots <- tryCatch(
-    .subset_dimplots(obj, cluster_col, reduction),
-    error = function(e) {
-      warning("DimPlots failed: ", conditionMessage(e), call. = FALSE)
-      NULL
-    }
-  )
-
   html_path <- NULL
   if (isTRUE(render_html)) {
-    if (verbose) message("Rendering subset HTML report")
-    report <- list(
-      method = method,
-      reintegrate = reintegrate,
-      embedding = if (reintegrate) "reintegrate" else "reembed",
-      n_cells = ncol(obj),
-      n_samples = nrow(sample_metadata),
-      parent_cluster_column = cluster_column,
-      clusters = if (is.null(clusters)) character() else as.character(clusters),
-      n_cells_requested = if (is.null(cells)) NA_integer_ else length(cells),
-      pcs_int = pcs_use,
-      res_int = res_use,
-      cluster_column = cluster_col,
-      pseudobulk = isTRUE(Pseudobulk_mode),
-      selected_params_i = selected_params_i,
-      dimplots = dimplots,
-      comparisons = .comparison_table(.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))),
-      stability = stability,
-      label_transfer = label_transfer,
-      composition = composition,
-      de_top = .subset_de_top_table(de_results, 10L),
-      pathways = pathways,
-      ora = ora,
-      milo = milo
-    )
-    report_rds <- file.path(outdir, "subset_module_report_data.rds")
-    saveRDS(report, report_rds)
-    rmd <- system.file("rmd", "subset_module_report.Rmd", package = "scDAPP")
-    if (!nzchar(rmd)) {
-      stop("Could not find inst/rmd/subset_module_report.Rmd.", call. = FALSE)
-    }
-    html_path <- file.path(outdir, "subset_module_report.html")
-    rmarkdown::render(
-      input = rmd,
-      output_file = basename(html_path),
-      output_dir = outdir,
-      intermediates_dir = file.path(outdir, ".knit"),
-      params = list(report_rds = normalizePath(report_rds, mustWork = TRUE)),
-      envir = new.env(parent = globalenv()),
-      quiet = !isTRUE(verbose)
-    )
-    unlink(file.path(outdir, ".knit"), recursive = TRUE)
+    has_calls <- all(c("top_celltype_thresholded", "top_celltype_call_seurat_score") %in% colnames(obj@meta.data))
+    html_path <- .render_module_report("subset_module_report", c(
+      list(
+        method = method,
+        reintegrate = reintegrate,
+        parent_cluster_column = cluster_column,
+        clusters = as.character(clusters),
+        pcs_int = pcs_use,
+        res_int = res_use,
+        cluster_column = cluster_col,
+        stability_ran = !is.null(stability),
+        label_transfer_plots = if (!is.null(label_transfer) && has_calls) .label_transfer_plots(obj, label_transfer$summary, title = "Subset")
+      ),
+      .module_report_data(
+        obj, sample_metadata, comps, cluster_col,
+        reduction = if (reintegrate) cfg$umap_reduction else "umap", cfg = cfg, Pseudobulk_mode = Pseudobulk_mode,
+        DE_test = DE_test, results = comparative, outdir = outdir, cluster_word = "subset cluster", cutoffs = cutoffs
+      ),
+      if (!is.null(stability)) .module_stability_data(
+        stability_dir, selected_params_i, method, pcs_use, res_use, stability_numreps, stability_propcells.perrep,
+        pcs_auto = .is_auto_integration_param(pcs_int), res_auto = .is_auto_integration_param(res_int),
+        risc_reference = if (reintegrate) int_res$selected_risc_reference,
+        note = if (reintegrate) "" else paste0(
+          "Here, the bootstrap replicates refit PCA on the Integrated_RISC assay of the parent object, without a new ",
+          "integration. The number of PCs is the number of those PCA dimensions, not the parent's RISC setting.\n\n"
+        )
+      )
+    ), outdir, verbose)
   }
 
   list(

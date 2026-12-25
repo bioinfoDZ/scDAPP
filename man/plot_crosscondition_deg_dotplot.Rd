@@ -15,7 +15,8 @@ plot_crosscondition_deg_dotplot(
   title = NULL,
   cluster_id = NULL,
   sample_metadata = NULL,
-  samples = NULL
+  samples = NULL,
+  grouping_variable = "seurat_clusters"
 )
 }
 \arguments{
@@ -42,6 +43,8 @@ plot_crosscondition_deg_dotplot(
 \item{samples}{optional data.frame with the \code{Code} of each sample to show, in
 plotting order. Use it when the comparison is not between two groups of
 Condition. It replaces \code{sample_codes} and \code{sample_metadata}.}
+
+\item{grouping_variable}{metadata column that \code{cluster_id} belongs to.}
 }
 \value{
 A \code{ggplot} object, or \code{NULL} if nothing to plot.

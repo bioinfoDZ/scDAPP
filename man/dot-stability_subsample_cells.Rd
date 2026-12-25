@@ -7,6 +7,8 @@
 .stability_subsample_cells(meta, samplecolumn, propcells.perrep)
 }
 \description{
-Subsample cells for bootstrap (stratified by sample); keep samples with >= 2 cells
+Seurat stability passes metadata with \code{Barcode} removed so the returned
+ids are merged cell names. RISC bootstrap uses
+\code{.stability_subsample_barcodes_by_sample()} instead of this flat vector.
 }
 \keyword{internal}

@@ -85,6 +85,8 @@ autofilter <- function(
 
 
 
+  Seurat::DefaultAssay(sobj) <- "RNA"
+
   #output list object; add to this as needed for all filtering.
   reportlist <- list()
 
@@ -532,6 +534,12 @@ doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.core
 
   if( missing(num.cores) ){num.cores <- 1}
 
+  # DoubletFinder calls its artificial doublets X1, X2 and so on, and stops if a cell has such a name
+  cell_names <- colnames(seuratobject)
+  if (any(grepl("^X[0-9]+$", cell_names))) {
+    seuratobject <- Seurat::RenameCells(seuratobject, new.names = paste0("cell_", seq_along(cell_names)))
+  }
+
   message('Running DoubletFinder paramsweep (may take a while)')
 
   #param sweep; artificial doublets are sampled at random
@@ -581,7 +589,7 @@ doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.core
   set.seed(seed)
   seuratobject <- suppressWarnings(DoubletFinder::doubletFinder(seu = seuratobject, PCs = 1:30, pN = 0.25, pK = maxscorepk, nExp = nexppoi, sct = sct))
 
-  ddf <- data.frame(cells = rownames(seuratobject@meta.data),
+  ddf <- data.frame(cells = cell_names,
                     DoubletFinderClassification = seuratobject@meta.data[,ncol(seuratobject@meta.data)],
                     DoubletFinder_pANN_doublet_score = seuratobject@meta.data[,ncol(seuratobject@meta.data) - 1])
 
@@ -695,6 +703,12 @@ doubletfinderwrapper <- function(seuratobject, clusters, autofilterres, num.core
 #' @return Seurat object with QC metadata columns added when missing
 #' @export
 add_per_sample_qc_metadata <- function(sobj) {
+  # Cell cycle scoring sets a random seed. The random numbers of the session go on as if it had not.
+  seed <- get0(".Random.seed", envir = globalenv(), inherits = FALSE)
+  on.exit(if (!is.null(seed)) assign(".Random.seed", seed, envir = globalenv()))
+
+  # The filters are about RNA. In an object with hashtags or proteins, another assay can be the default.
+  Seurat::DefaultAssay(sobj) <- "RNA"
   if (!("percent.mito" %in% colnames(sobj@meta.data))) {
     mito.features <- grep(
       pattern = "^mt-",
@@ -710,14 +724,15 @@ add_per_sample_qc_metadata <- function(sobj) {
   }
 
   if (!("Phase" %in% colnames(sobj@meta.data))) {
-    try(
-      sobj <- Seurat::CellCycleScoring(
-        sobj,
+    # Scored on normalized data, which the input may not have. Only the scores and the phase are kept.
+    tryCatch({
+      scored <- suppressWarnings(Seurat::CellCycleScoring(
+        Seurat::NormalizeData(sobj, verbose = FALSE),
         s.features = Seurat::cc.genes.updated.2019$s.genes,
-        g2m.features = Seurat::cc.genes.updated.2019$g2m.features
-      ),
-      silent = TRUE
-    )
+        g2m.features = Seurat::cc.genes.updated.2019$g2m.genes
+      ))
+      sobj <- Seurat::AddMetaData(sobj, scored@meta.data[c("S.Score", "G2M.Score", "Phase")])
+    }, error = function(e) message("No cell cycle phase for ", sobj@project.name, ": ", conditionMessage(e)))
   }
 
   sobj
@@ -738,6 +753,67 @@ add_per_sample_qc_metadata <- function(sobj) {
     algorithm = 1
   )
   sobj <- Seurat::RunUMAP(sobj, dims = dims)
+  sobj
+}
+
+
+# ---- input files ----
+
+# The input file of each sample: a Seurat object <datadir>/<Sample>.rds or .qs2, or the
+# filtered_feature_bc_matrix.h5 somewhere below <datadir>/<Sample>/. samples: named with their Codes.
+.sample_input_files <- function(datadir, samples, input_seurat_obj, saving_algorithm = "qs2") {
+  vapply(samples, function(sample) {
+    path <- file.path(datadir, sample)
+    if (isTRUE(input_seurat_obj)) return(find_scdapp_object(path, saving_algorithm))
+    files <- list.files(path, pattern = "filtered_feature_bc_matrix\\.h5$", recursive = TRUE, full.names = TRUE)
+    if (length(files) != 1L) {
+      stop(
+        "Sample ", sample, " needs one filtered_feature_bc_matrix.h5 below ", path, ", and there ",
+        if (length(files)) paste0("are ", length(files), ": ", paste(files, collapse = ", ")) else "is none", ".",
+        call. = FALSE
+      )
+    }
+    files
+  }, character(1))
+}
+
+# Gene counts of a 10x .h5 file. Files with other kinds of data too, such as antibodies, come as a list.
+.read_h5_counts <- function(file) {
+  counts <- Seurat::Read10X_h5(file)
+  if (!is.list(counts)) return(counts)
+  if (!"Gene Expression" %in% names(counts)) {
+    stop(file, " has no gene expression, only ", paste(names(counts), collapse = ", "), ".", call. = FALSE)
+  }
+  message("Using only the gene expression of ", file, ", not ", paste(setdiff(names(counts), "Gene Expression"), collapse = ", "))
+  counts[["Gene Expression"]]
+}
+
+# Reads each sample, adds the QC columns, and writes it to dir. One at a time, so that memory is needed for
+# one sample only. files: from .sample_input_files().
+.import_samples <- function(files, dir, input_seurat_obj, saving_algorithm = "qs2", nthreads = 1L) {
+  dir.create(dir, recursive = TRUE, showWarnings = FALSE)
+  for (code in names(files)) {
+    message("Reading in ", code)
+    write_scdapp_object(
+      add_per_sample_qc_metadata(.read_input_sample(files[[code]], code, input_seurat_obj)),
+      file.path(dir, code), saving_algorithm = saving_algorithm, nthreads = nthreads
+    )
+  }
+  .object_files(dir, names(files), saving_algorithm)
+}
+
+# One sample as a Seurat object, named with its Code.
+.read_input_sample <- function(file, code, input_seurat_obj) {
+  sobj <- if (isTRUE(input_seurat_obj)) {
+    read_scdapp_object(file, nthreads = 1L)
+  } else {
+    Seurat::CreateSeuratObject(.read_h5_counts(file), min.cells = 3)
+  }
+  if (!"RNA" %in% Seurat::Assays(sobj)) {
+    stop("The object of sample ", code, " has no RNA assay, only ", paste(Seurat::Assays(sobj), collapse = ", "), ".", call. = FALSE)
+  }
+  sobj@project.name <- code
+  sobj$orig.ident <- code
   sobj
 }
 
@@ -843,19 +919,23 @@ per_sample_qc_module <- function(
       prefilter_resolution
     )
 
-    try(
-      expr = {
-        af <- scDAPP::doubletfinderwrapper(
-          sobj_df,
-          autofilterres = af,
-          num.cores = 1
-        )
-        cellstatus <- af$cellstatus
-        goodcells <- cellstatus[cellstatus$filteredout == FALSE, "barcodes"]
-        sobj <- sobj[, goodcells]
-      },
-      silent = FALSE
+    without_doublets <- tryCatch(
+      scDAPP::doubletfinderwrapper(
+        sobj_df,
+        autofilterres = af,
+        num.cores = 1
+      ),
+      error = function(e) e
     )
+    if (inherits(without_doublets, "error")) {
+      # Kept for the report. This usually runs in a parallel worker, where a warning would be lost.
+      af$doubletfinder_error <- conditionMessage(without_doublets)
+      warning("DoubletFinder failed for ", code, ", so no doublets were removed: ", af$doubletfinder_error, call. = FALSE)
+    } else {
+      af <- without_doublets
+      goodcells <- af$cellstatus$barcodes[!af$cellstatus$filteredout]
+      sobj <- sobj[, goodcells]
+    }
 
     rm(sobj_df)
     gc(full = TRUE)
@@ -1079,6 +1159,10 @@ per_sample_qc_module <- function(
   if (!is.null(af$ap_filt_reason)) print(af$ap_filt_reason)
   if (!is.null(af$twt_filt_reason)) print(af$twt_filt_reason)
   grDevices::dev.off()
+
+  # The plots are kept for the report as finished drawings. As ggplots, each one would also keep the Seurat
+  # object that it was made from.
+  af <- .finished_drawings(af)
 
   write_scdapp_object(sobjsave, qctmp_path, saving_algorithm = saving_algorithm, nthreads = 1L)
 

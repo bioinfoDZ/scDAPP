@@ -373,6 +373,8 @@ The same questions in both styles:
 
 Add a column for the patient, add `(1|Patient)` to the formula, and set `DE_test = "Dream"`. Propeller and Milo use the pairing too.
 
+Dream is slow. With up to 20 samples it uses a more accurate but much slower method (Kenward-Roger). In a test with 8 samples of 500 cells and `workernum = 3`, each cluster took about 5 minutes. Set `workernum` as high as your computer allows.
+
 ### 6a. Simple pairing
 
 #### `sample_metadata`
@@ -616,7 +618,7 @@ Except for the last one, these are errors. Preflight stops before the run starts
 | A sample has a blank value in a column that a formula uses | Fill it in, or remove that sample or that column from the comparison |
 | A formula has as many terms as samples | Remove covariates, or add samples |
 | A formula needs a combination that has no samples | Compare the combined groups instead, as in [5a](#5a-compare-the-combined-groups) |
-| A cluster was skipped for a comparison (Warning, not an error) | Nothing. The cluster has fewer than two samples in one of the groups you compared, which is common for small or rare clusters. All other clusters and comparisons get results. |
+| A cluster was skipped for a comparison (Warning, not an error) | Nothing. The cluster has fewer than two samples with enough cells in one of the groups you compared, or too few samples for the formula, which is common for small or rare clusters. All other clusters and comparisons get results. |
 
 <br />
 

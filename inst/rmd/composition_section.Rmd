@@ -1,0 +1,182 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). Needs comps, comparisons, Pseudobulk_mode, int_fig and the results of compositional_analysis_module(). -->
+
+# Compositional analysis
+
+Here, we test for differences in the abundance of celltypes (clusters) between conditions. This is referred to as compositional analysis.
+
+If we are comparing two conditions such as treated versus untreated or knockout vs wildtype, one biological effect we can try to test for is the difference in the cell type compositional abundance. The idea that tissue cell type compositions can change in response to biological stimuli has been called "polycreodism" and may reflect particular cell type sensitivity to the perturbation [(Lappalainen & Greally 2017)](https://www.nature.com/articles/nrg.2017.32). For example, it would likely be of interest to note that a knockout or drug completely ablates a certain celltype, reduces another by half, increases another by 25%, and leaves others unchanged. Biologically, these kinds of differences can be explained by various mechanisms, such as differentiation of certain cell types being specifically impaired by a knockout, or specific cell types being particularly sensitive to a drug.
+
+We use the scRNA-seq data to test for differential compositional abundance of each cluster. If replicates are present, we make use of these to test differential abundance across conditions using the "Propeller" method from the R package "speckle" [(Phipson et al 2022)](https://academic.oup.com/bioinformatics/article/38/20/4720/6675456). This method calculates cell proportions for each sample, applies a variance stabilizing transformation, and then compares proportions across conditions via linear regression. It is similar to pseudobulk differential expression analysis in that it takes into account having multiple biological replicate samples for each condition. Specifically, we use the arcsin square root transformation by setting "transform = asin". We picked this test and this transformation based on the results of a benchmarking study comparing compositional analysis methods [(Simmons 2022)](https://www.biorxiv.org/content/10.1101/2022.02.04.479123v1.full). Though Propeller calculates False Discovery Rates (FDR), we define significance using only nominal P value for power reasons.
+
+If replicates are not available, we use an ad-hoc method that relies on the R `prop.test()` function, which is very similar to the chi-squared test (see [this forum discussion](https://stats.stackexchange.com/questions/2391/what-is-the-relationship-between-a-chi-squared-test-and-test-of-equal-proportion)). This works by calculating the proportion of cells in each condition and comparing the proportions. Because there are often thousands of cells being compared, P values can be extremely low. However, this method can result in false-positive conclusions, as the results of 1-vs-1 sample comparisons may not extend to the populations the samples are drawn from. Thus, we advise caution, and interpretation without replicates should be considered as preliminary / pilot data.
+
+
+
+
+```{r print_compositional,  fig.keep='all', message=FALSE, results='asis', fig.width=int_fig$comparison$width, fig.height=scDAPP:::.composition_fig_height(globalcomposition$proptab)}
+
+
+plotlab <- '
+## Global cell numbers and proportions
+
+Here we show tables of cell numbers and proportions. These can be used to calculate proportion shifts.
+'
+
+cat(plotlab)
+
+
+
+
+plotlab <- '
+### Table of cell numbers
+
+We display a table of cell numbers for each sample and cluster.
+'
+cat(plotlab)
+cellstab <- as.data.frame.matrix(globalcomposition$cellstab)
+cellstab <- cbind(rownames(cellstab), cellstab)
+colnames(cellstab)[1] <- 'Cluster'
+knitr::kable(cellstab)
+
+
+plotlab <- '
+### Table of cell proportions
+
+We display a table of cell proportions for each sample and cluster. This is calculated by dividing each column by the sample total. We then round to the third digit for display purposes (though the full proportion table is saved in outputs).
+'
+cat(plotlab)
+proptab <- as.data.frame.matrix(globalcomposition$proptab)
+printproptab <- round(proptab, 3)
+printproptab <- cbind(rownames(printproptab), printproptab)
+colnames(printproptab)[1] <- 'Cluster'
+
+knitr::kable(printproptab)
+
+plotlab <- '
+### Heatmap of cell proportions in each sample
+
+Here we display a heatmap-style table of cell proportions for each sample and cluster. It is similar to the table above, but we have turned on hierarchical clustering of the rows, to try to visualize patterns of abundance among the clusters.
+'
+cat(plotlab)
+print(globalcomposition$hmprop)
+
+
+
+# two line breaks, so that this is a heading also right after a figure
+plotlab <- '
+
+## Differential abundance compositional analysis across conditions
+
+Here we summarize differential abundance across conditions as defined in the cross-condition comparisons provided.
+'
+
+cat(plotlab)
+
+if(Pseudobulk_mode == T){
+  plotlab <- '
+Replicates were provided, so we run the propeller test to take into account abundance in each replicate in the cross-condition comparison.
+'
+} else{
+  plotlab <- '
+This analysis was run with the prop.test() function in R to compare overall cell proportions between conditions.
+'
+}
+
+cat(plotlab)
+
+
+
+compslen <- seq_len(nrow(comps))
+
+for(compidx in compslen){
+  
+  lab <- comps$label[compidx]
+  row <- comparisons[[lab]]
+  two_sided <- row$view$two_sided
+  
+  compres_sub <- composition_results[composition_results$label == lab, , drop = FALSE]
+  
+  #get testused
+  comptestused <- ifelse(isTRUE(Pseudobulk_mode),
+                         yes = 'propeller',
+                         no = 'R prop.test()')
+  
+  
+  
+  plotlab <- '
+### %s
+'
+  cat(sprintf(plotlab, lab))
+  
+  
+  ## print heatmap
+  
+  plotlab <- '
+#### Heatmap of compositional analysis results
+
+Here we plot a heatmap of the cell proportions and compositional analysis from the %s analysis.
+
+Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05. %s %s
+
+'
+  cat(sprintf(plotlab, comptestused, scDAPP:::.direction_text(row, 'abundance'),
+              if (two_sided) {
+                paste0('The bars on the right compare the mean proportions of the two groups: the left part is the share of **', row$view$up, '**, the right part the share of **', row$view$down, '**.')
+              } else 'The bars on the right show the t-statistic.'))
+  if (!is.null(composition_plots[[lab]])) {
+    print(composition_plots[[lab]])
+  } else {
+    cat("\n\nNo composition heatmap was drawn for this comparison.\n\n")
+  }
+  
+  
+  
+  
+  ## print table
+  
+  plotlab <- '
+
+#### Table of compositional analysis results
+
+Here we plot a table of the cell proportions and compositional analysis from the %s analysis. We round to the 3rd digit for display, which can result in low P values being shown as zeros (though the full analysis is saved in the output folder).
+
+Clusters with significant compositional differences are labelled with two asterisks (ie * 1 *). Significance is defined as P < 0.05. FDR is not used to define significance but is provided for convenience.
+
+%s
+
+'
+  
+  cat(sprintf(plotlab, comptestused, if (two_sided) {
+    paste0(
+      if (isTRUE(Pseudobulk_mode)) 'The PropMean columns are the mean cluster proportions in the samples of the two groups that are compared' else 'The PropMean columns are the cluster proportions among all cells of the two groups that are compared',
+      ', and PropRatio is the first divided by the second.'
+    )
+  } else {
+    'Mean proportions and their ratio are not shown, because this comparison is not between two groups.'
+  }))
+  num_cols <- c(
+    if (two_sided) c("PropMean_c1", "PropMean_c0", "PropRatio"),
+    if (!all(is.na(compres_sub$Tstatistic))) "Tstatistic",   # prop.test() has none
+    "P.Value", "FDR"
+  )
+  print_compres <- compres_sub[, c("cluster", "significant", num_cols), drop = FALSE]
+  if (isTRUE(any(compres_sub$significant))) {
+    print_compres$cluster <- ifelse(print_compres$significant,
+                                    paste0("* ", print_compres$cluster, " *"),
+                                    print_compres$cluster)
+  }
+  print_compres[, num_cols] <- round(print_compres[, num_cols], 3)
+  colnames(print_compres) <- sub("PropMean_c1", paste0("PropMean ", row$view$up), colnames(print_compres), fixed = TRUE)
+  colnames(print_compres) <- sub("PropMean_c0", paste0("PropMean ", row$view$down), colnames(print_compres), fixed = TRUE)
+  print(knitr::kable(print_compres, row.names = FALSE))
+  
+}
+
+
+
+
+### clean up env
+rm(print_compres, compres_sub, composition_results, composition_plots, globalcomposition)
+invisible(gc(full = T, reset = F, verbose = F))
+
+```

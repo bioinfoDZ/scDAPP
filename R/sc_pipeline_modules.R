@@ -5,6 +5,28 @@
 # Used for comps parsing, design matrices, contrasts, and result formatting.
 # =============================================================================
 
+# What a formula in comps can use. It is run as R code when the model is built, so anything else, such as
+# system(), is refused.
+.formula_functions <- c(
+  "~", "+", "-", "*", "/", ":", "^", "(", "|", "%in%",
+  "I", "log", "log2", "log10", "log1p", "sqrt", "exp", "scale", "factor", "poly"
+)
+
+.check_formula_functions <- function(x) {
+  if (!is.call(x)) return(invisible(TRUE))
+  fun <- paste(deparse(x[[1]]), collapse = "")
+  if (!is.name(x[[1]]) || !as.character(x[[1]]) %in% .formula_functions) {
+    stop(
+      "A formula in comps cannot use ", fun, "(). It can have column names, numbers, the operators ",
+      "+ - * : / ^ and (1|column), and the functions ",
+      paste(grep("^[A-Za-z]", .formula_functions, value = TRUE), collapse = ", "), ".",
+      call. = FALSE
+    )
+  }
+  for (part in as.list(x)[-1]) .check_formula_functions(part)
+  invisible(TRUE)
+}
+
 # Parse a per-row formula string; default is ~ Condition.
 .parse_comp_formula <- function(formula_entry) {
   if (is.null(formula_entry) || length(formula_entry) == 0 ||
@@ -13,7 +35,9 @@
   }
   f <- trimws(as.character(formula_entry))
   if (!startsWith(f, "~")) f <- paste("~", f)
-  as.formula(f)
+  f <- as.formula(f)
+  .check_formula_functions(f)
+  f
 }
 
 # Character form of a formula for regex parsing of (1|var) terms.
@@ -108,33 +132,11 @@
   invisible(TRUE)
 }
 
-.dream_bpparam <- function(workernum) {
-  workernum <- as.integer(workernum)[1]
-  if (is.na(workernum) || workernum <= 1L) {
-    return(BiocParallel::SerialParam())
-  }
-  # Without the options of this session. While a report is rendered, one of them (rlang_trace_top_env)
-  # is the environment of the report, and every worker would get a copy of all its Seurat objects.
-  BiocParallel::SnowParam(workers = workernum, exportglobals = FALSE)
-}
-
 # TRUE when fixed design is only ~ Condition (simple propeller).
 .is_simple_condition_design <- function(design_formula) {
   fixed <- .fixed_effects_formula(design_formula)
   tl <- attr(terms(fixed), "term.labels")
   length(tl) == 1L && tl[[1]] == "Condition"
-}
-
-# Fraction of cells expressing each gene (handles sparse or dense assay matrices).
-.pct_cells_expressing <- function(mat, cells) {
-  if (length(cells) == 0) return(rep(0, nrow(mat)))
-  sub <- mat[, colnames(mat) %in% cells, drop = FALSE]
-  if (ncol(sub) == 0) return(rep(0, nrow(mat)))
-  if (inherits(sub, "dgCMatrix")) {
-    tabulate(sub@i + 1L, nrow(sub)) / ncol(sub)
-  } else {
-    rowSums(sub > 0) / ncol(sub)
-  }
 }
 
 # Ranked gene weights for downstream GSEA: -log10(p) * sign(LFC), with underflow fix.
@@ -210,12 +212,6 @@
   }
   out <- dplyr::bind_rows(pieces)
   rownames(out) <- NULL
-  count_cols <- grep("^(rawcounts_|normcounts_)", colnames(out), value = TRUE)
-  if (length(count_cols)) {
-    for (cn in count_cols) {
-      out[[cn]][is.na(out[[cn]])] <- 0
-    }
-  }
   meta_cols <- .de_comparison_columns
   other_cols <- setdiff(colnames(out), meta_cols)
   out[, c(meta_cols, other_cols), drop = FALSE]
@@ -371,6 +367,7 @@ count_crosscondition_degs <- function(de_by_cluster,
 #'
 #' @param numdegs matrix from \code{count_crosscondition_degs()} or a data.frame
 #'   with a cluster column and two count columns for \code{c0} and \code{c1}.
+#'   Clusters with \code{NA} in both are labeled "not tested".
 #' @param c0 name of the group with negative logFC, or \code{"Down"}.
 #' @param c1 name of the group with positive logFC, or \code{"Up"}.
 #' @param cluster_levels optional character vector for Y-axis cluster order.
@@ -422,6 +419,7 @@ plot_crosscondition_deg_barplot <- function(numdegs,
   counts_df[[cluster_col]] <- factor(counts_df[[cluster_col]], levels = cluster_levels)
   counts_df[[c0_col]] <- as.numeric(counts_df[[c0_col]])
   counts_df[[c1_col]] <- as.numeric(counts_df[[c1_col]])
+  not_tested <- counts_df[[cluster_col]][is.na(counts_df[[c0_col]]) & is.na(counts_df[[c1_col]])]
   counts_df[[c0_col]][is.na(counts_df[[c0_col]])] <- 0
   counts_df[[c1_col]][is.na(counts_df[[c1_col]])] <- 0
 
@@ -458,6 +456,10 @@ plot_crosscondition_deg_barplot <- function(numdegs,
   ) +
     ggplot2::geom_col(position = "identity", width = 0.75) +
     ggplot2::geom_vline(xintercept = 0, color = "grey30", linewidth = 0.4) +
+    ggplot2::geom_text(
+      data = data.frame(Cluster = not_tested), ggplot2::aes(x = 0, y = .data$Cluster, label = "  not tested"),
+      hjust = 0, size = 3, color = "grey40", inherit.aes = FALSE
+    ) +
     ggplot2::scale_x_continuous(
       labels = function(x) abs(x),
       breaks = function(limits) unique(round(pretty(limits))),   # genes are whole numbers
@@ -596,6 +598,7 @@ select_top_crosscondition_deg_genes_pooled <- function(de_by_cluster,
 #' @param samples optional data.frame with the \code{Code} of each sample to show, in
 #'   plotting order. Use it when the comparison is not between two groups of
 #'   Condition. It replaces \code{sample_codes} and \code{sample_metadata}.
+#' @param grouping_variable metadata column that \code{cluster_id} belongs to.
 #' @return A \code{ggplot} object, or \code{NULL} if nothing to plot.
 #' @export
 plot_crosscondition_deg_dotplot <- function(sobj,
@@ -608,7 +611,8 @@ plot_crosscondition_deg_dotplot <- function(sobj,
                                             title = NULL,
                                             cluster_id = NULL,
                                             sample_metadata = NULL,
-                                            samples = NULL) {
+                                            samples = NULL,
+                                            grouping_variable = "seurat_clusters") {
   if (is.null(genes) || !length(genes)) {
     return(NULL)
   }
@@ -621,7 +625,7 @@ plot_crosscondition_deg_dotplot <- function(sobj,
   md <- sobj@meta.data
   cells <- rownames(md)
   if (!is.null(cluster_id)) {
-    keep <- md$seurat_clusters == cluster_id
+    keep <- md[[grouping_variable]] %in% cluster_id
     cells <- cells[keep]
     md <- md[cells, , drop = FALSE]
   }
@@ -762,8 +766,9 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
   unique(c(re, fixed))
 }
 
+# Normalized counts. The raw ones follow the number of cells of a sample, whatever the gene does.
 .design_heatmap_count_col <- function(colnames_de, code) {
-  pref <- paste0("rawcounts_", code)
+  pref <- paste0("normcounts_", code)
   if (pref %in% colnames_de) return(pref)
   if (code %in% colnames_de) return(code)
   NA_character_
@@ -930,8 +935,9 @@ de_pseudobulk_heatmap_matrix <- function(de_table, sample_codes) {
 #' the smallest P value.
 #'
 #' @param de_table Significant DE rows for one cluster. Must include
-#'   \code{gene_symbol}, \code{logFC}, and \code{rawcounts_} columns named by
-#'   sample \code{Code}.
+#'   \code{gene_symbol}, \code{logFC}, and \code{normcounts_} columns named by
+#'   sample \code{Code}, as in the CSV files of the DE results. The heatmaps show
+#'   them as \code{log1p()}, scaled for each gene.
 #' @param sample_metadata Sample table with \code{Code} and the formula
 #'   variables. Samples follow the factor levels, or first appearance when a
 #'   column is text, and then the row order.
@@ -1021,7 +1027,8 @@ plot_crosscondition_design_heatmaps <- function(de_table,
 }
 
 # Per-comparison x cluster DEG counts (significant genes only).
-.write_numdegs_summary <- function(de_sig, comps, groupinglev_nicelabs, filepath, rows) {
+# A cluster that was not tested has no numbers, and the reason in the last column.
+.write_numdegs_summary <- function(de_sig, comps, groupinglev_nicelabs, filepath, rows, untested) {
   rows <- lapply(seq_len(nrow(comps)), function(i) {
     lab <- comps$label[i]
     c0 <- comps$c0[i]
@@ -1029,6 +1036,7 @@ plot_crosscondition_design_heatmaps <- function(de_table,
     sub <- de_sig[de_sig$label == lab, , drop = FALSE]
     lapply(groupinglev_nicelabs, function(cl) {
       m <- sub[sub$cluster == cl, , drop = FALSE]
+      why <- untested$reason[untested$label == lab & untested$cluster == cl]
       data.frame(
         label = lab,
         cluster = cl,
@@ -1036,14 +1044,15 @@ plot_crosscondition_design_heatmaps <- function(de_table,
         c1 = c1,
         down_label = rows[[i]]$view$down,
         up_label = rows[[i]]$view$up,
-        n_down = sum(m$logFC < 0, na.rm = TRUE),
-        n_up = sum(m$logFC > 0, na.rm = TRUE),
+        n_down = if (length(why)) NA_integer_ else sum(m$logFC < 0, na.rm = TRUE),
+        n_up = if (length(why)) NA_integer_ else sum(m$logFC > 0, na.rm = TRUE),
+        not_tested = if (length(why)) why[1] else "",
         stringsAsFactors = FALSE
       )
     })
   })
   numdegs_all <- dplyr::bind_rows(unlist(rows, recursive = FALSE))
-  write.csv(numdegs_all, filepath, quote = FALSE, row.names = FALSE)
+  data.table::fwrite(numdegs_all, filepath, na = "NA")   # with quotes where a reason has a comma
   invisible(numdegs_all)
 }
 
@@ -1079,16 +1088,23 @@ plot_crosscondition_design_heatmaps <- function(de_table,
 #' @param crossconditionDE_lfc_thres numeric; absolute logFC minimum for calling DEGs. If missing, 0 when pseudobulk, 0.25 when Wilcox.
 #' @param crossconditionDE_min.pct numeric; minimum \code{pct.1} (up) or \code{pct.2} (down) to count as a DEG. If missing, 0.1 when pseudobulk, 0 when Wilcox. See \code{crosscondition_de_threshold_defaults()}.
 #' @param workernum integer; parallel workers for Dream (\code{BiocParallel}); default 1.
+#' @param crossconditionDE_min.cells integer, for pseudobulk only; a sample is used in a cluster if it has at
+#'   least this many cells there. Default 10. With 1, every sample with cells is used.
 #'
 #' @return A single harmonized data.frame with one row per gene x cluster x comparison. Metadata
 #'   columns: \code{label}, \code{formula}, \code{c0}, \code{c1}, \code{contrast},
 #'   \code{up_label} and \code{down_label} (what a positive and a negative
 #'   \code{logFC} are called), \code{cluster}; then DE statistics (\code{gene_symbol},
 #'   \code{logFC}, \code{PValue}, \code{FDR}, \code{pct.1}, \code{pct.2},
-#'   \code{pct.diff}, \code{pct.max}, \code{weight}, and optional count columns).
+#'   \code{pct.diff}, \code{pct.max}, \code{weight}).
 #'   \code{pct.1} and \code{pct.2} are blank when a comparison does not have two
 #'   sides, such as an interaction; \code{pct.max} is then the highest share of
 #'   expressing cells in any one group. \code{weight} is \eqn{-\log_{10}(p) \times \mathrm{sign}(log2FC)}.
+#'
+#'   \code{attr(x, "untested")} lists the clusters without results (\code{label},
+#'   \code{cluster}, \code{reason}). In pseudobulk mode, \code{attr(x, "counts")}
+#'   has the \code{rawcounts} and \code{normcounts} of the samples, once per
+#'   cluster. The CSV has them as columns.
 #' @export
 #'
 #' @examples
@@ -1115,7 +1131,8 @@ de_across_conditions_module <- function(sobjint,
                                         crossconditionDE_padj_thres,
                                         crossconditionDE_lfc_thres,
                                         crossconditionDE_min.pct,
-                                        workernum = 1L
+                                        workernum = 1L,
+                                        crossconditionDE_min.cells = 10L
                                         
 ){
   
@@ -1160,7 +1177,7 @@ de_across_conditions_module <- function(sobjint,
   # ---------------------------------------------------------------------------
   groupingvec <- sobjint@meta.data[,grouping_variable]
   if(!is.factor(groupingvec)){
-    warning('The grouping variable (ie clusters within which to perform A vs B DE) is not a factor.\nThe the comparison order will default to alphanumeric order.')
+    message('The groups in ', grouping_variable, ' are in alphanumeric order, because it is not a factor.')
     
     groupinglevs <- unique(groupingvec)
     groupinglevs <- stringr::str_sort(groupinglevs, numeric=T)
@@ -1188,334 +1205,24 @@ de_across_conditions_module <- function(sobjint,
   } else{groupinglev_nicelabs <- groupinglevs}
   
   
-  # ===========================================================================
-  # PSEUDOBULK MODE (edgeR / DESeq2)
-  # ===========================================================================
-  if(Pseudobulk_mode == T){
-    
-    # --- Step 1: pseudobulk counts per sample x cluster ---
-    # One matrix per sample (rows=genes, cols=grouping levels).
-    # min_cells=0 so rare clusters are kept; zeros added later if missing.
-    samples <- sample_metadata$Code
-    samp <- samples[1]
-    
-    pblist <- lapply(samples, function(samp){
-      
-      # message('\n\n',samp, '\n')
-      
-      md <- sobjint@meta.data
-      md <- md[md$Code == samp,]
-      cells <- rownames(md)
-      sobjint_ct <- sobjint[,cells]
-      
-      # legacy note: previous code experimented with unlogging integrated assay data.
-      # UPDATE feb 18 2025 - i think the line above is irrelevant, we unlog RISC values way earlier
-      
-      
-      suppressMessages(
-        pb <- scDAPP::pseudobulk(sobjint_ct,
-                                 assay = assay,
-                                 slot = slot,
-                                 grouping_colname_in_md = grouping_variable,
-                                 min_cells = 0)
-      )
-      
-      
-      ### round it for edgeR
-      pb <- round(pb)
-      
-      pb
-      
-    })
-    
-    
-    names(pblist) <- samples
-    
-    
-    # --- Step 2: pad missing cluster columns with zeros (per sample) ---
-    # Ensures every sample has the same cluster columns for binding.
-    pblist <- lapply(pblist, function(pb){
-      if(any(!(groupinglevs %in% colnames(pb)))){
-        fakectcols <- lapply(groupinglevs, function(ct){
-          if(!(ct %in% colnames(pb))){
-            fakectcol <- data.frame(ct = rep(0, nrow(pb)))
-            colnames(fakectcol) <- ct
-            fakectcol
-          }
-        })
-        fakectcols <- Filter(Negate(is.null), fakectcols)
-        if (length(fakectcols)) {
-          fakectcolsdf <- dplyr::bind_cols(fakectcols)
-          pb <- cbind(pb, fakectcolsdf)
-        }
-      }
-      
-      
-      
-      #make sure the clusters are ordered properly
-      # (ie if we ahve 8 clusters and cluster 5 was missing)
-      pb <- pb[, match(groupinglevs, colnames(pb)), drop = FALSE]
-      
-      pb
-      
-    })
-    
-    
-    # --- Step 3: one fit per formula and cluster, with all samples ---
-    # Comparisons with the same formula share the fit. Each is then tested with its own contrast.
-    m_bycluster_crosscondition_de_comps <- vector("list", nrow(comps))
-    
-    for (row_idx in split(seq_len(nrow(comps)), comps$formula)) {
-      rows <- resolved$rows[row_idx]
-      
-      cluster_fits <- lapply(groupinglevs, function(clust) {
-        message(clust)
-        
-        # genes x samples count matrix for this cluster
-        gem <- dplyr::bind_cols(lapply(names(pblist), function(samp) {
-          pb <- pblist[[samp]]
-          pbcol <- pb[, colnames(pb) == clust, drop = FALSE]
-          colnames(pbcol) <- samp
-          pbcol
-        }))
-        gem <- gem[Matrix::rowSums(gem) > 3, , drop = FALSE]      # low-expression genes
-        gem <- gem[, Matrix::colSums(gem) > 10, drop = FALSE]     # empty pseudobulk samples
-        if (!ncol(gem) || !nrow(gem)) return(NULL)
-        
-        coldata <- sample_metadata[match(colnames(gem), sample_metadata$Code), , drop = FALSE]
-        rownames(coldata) <- coldata$Code
-        tryCatch(
-          .fit_pseudobulk(gem, coldata, rows, DE_test, workernum),
-          error = function(e) {
-            warning(
-              "Skipping cluster ", clust, " for the formula ", comps$formula[row_idx[1]], ": ",
-              conditionMessage(e), ".",
-              call. = FALSE
-            )
-            NULL
-          }
-        )
-      })
-      
-      for (j in seq_along(rows)) {
-        row <- rows[[j]]
-        message('\n', row$label)
-        skipped <- character()
-        
-        by_cluster <- lapply(seq_along(groupinglevs), function(i) {
-          fitted <- cluster_fits[[i]]
-          if (is.null(fitted)) return(NULL)
-          few <- .groups_without_replicates(row$view, colnames(fitted$raw))
-          if (length(few)) {
-            skipped[groupinglevs[i]] <<- paste("fewer than two samples in", paste(few, collapse = ", "))
-            return(NULL)
-          }
-          if (is.null(fitted$weights[[j]])) {
-            skipped[groupinglevs[i]] <<- "its samples cannot give this comparison"
-            return(NULL)
-          }
-          pct <- .pct_by_group(
-            sobjint, groupinglevs[i], grouping_variable, row$view, assay, slot, rownames(fitted$raw)
-          )
-          tryCatch({
-            res <- .test_pseudobulk(fitted, j, crossconditionDE_padj_thres)
-            res <- cbind(res, pct[match(res$gene_symbol, pct$gene), -1, drop = FALSE])
-            res <- if (fitted$type == "deseq2") {
-              .add_pseudobulk_gene_weights(res, "log2FoldChange", "pvalue")
-            } else {
-              .add_pseudobulk_gene_weights(res, "logFC", "PValue")
-            }
-            counts <- function(x, prefix) {
-              x <- x[match(rownames(res), rownames(x)), , drop = FALSE]
-              colnames(x) <- paste0(prefix, colnames(x))
-              x
-            }
-            cbind(res, counts(fitted$normalized, 'normcounts_'), counts(fitted$raw, 'rawcounts_'))
-          }, error = function(e) {
-            skipped[groupinglevs[i]] <<- conditionMessage(e)
-            NULL
-          })
-        })
-        for (reason in unique(skipped)) {
-          warning(
-            "'", row$label, "' has no results for cluster ",
-            paste(names(skipped)[skipped == reason], collapse = ", "), ": ", reason, ".",
-            call. = FALSE
-          )
-        }
-        names(by_cluster) <- groupinglev_nicelabs
-        m_bycluster_crosscondition_de_comps[[row_idx[j]]] <- by_cluster[lengths(by_cluster) > 0]
-      }
-    }
-    
-    names(m_bycluster_crosscondition_de_comps) <- comps$labels
-    
-  } # end Pseudobulk_mode
-  
-  
-  # ===========================================================================
-  # SINGLE-CELL MODE (Seurat FindMarkers / Wilcoxon)
-  # Pairwise only: subset to c0 and c1 cells per cluster (not joint modeling).
-  # ===========================================================================
-  if(Pseudobulk_mode == F){
-    
-    compslen <- 1:nrow(comps)
-    m_bycluster_crosscondition_de_comps <- lapply(compslen, function(compidx){
-      
-      c0 <- comps$c0[compidx]
-      c1 <- comps$c1[compidx]
-      lab <- comps$label[compidx]
-      
-      message('\n', lab)
-      
-      comp_pseudobulk_md <- sample_metadata[sample_metadata$Condition %in% c(c0, c1),]
-      comp_pseudobulk_md$Condition <- factor(comp_pseudobulk_md$Condition, levels = c(c0, c1))
-      
-      
-      
-      
-      
-      
-      clusters <- groupinglevs
-      names(clusters) <- clusters
-      
-      m_bycluster_crosscondition_de <- lapply(clusters, function(clust){
-        
-        
-        message(clust)
-        
-        
-        # cells in this cluster for c0 and c1 only
-        bigmd <- sobjint@meta.data
-        bigmd <- bigmd[bigmd$Condition %in% c(c0, c1),]
-        clustmd <- bigmd[bigmd[,grouping_variable] == clust,]
-        
-        clustmd$Condition <- factor(clustmd$Condition, levels = c(c0, c1))
-        cellnums <- table(clustmd$Condition)
-        
-        if ((cellnums[c1] < 5 | cellnums[c0] < 5)) {
-          return()
-        }
-        
-        
-        
-        #if all good then subset and run
-        sobjsub <- sobjint[,rownames(clustmd)]
-        
-        #rerun sct adjustment?
-        # sobjsub <- PrepSCTFindMarkers(sobjsub)
-        
-        
-        #do DE
-        
-        #turn off parallelization, this step caused memory leak even on tiny datasets
-        #future::plan('multisession', workers=workernum)
-        
-        res <- Seurat::FindMarkers(sobjsub, logfc.threshold = 0, min.pct = 0,
-                           ident.1 = c1, ident.2 = c0,
-                           assay = assay, slot = slot,
-                           group.by = 'Condition',
-                           test.use = DE_test)
-        
-        # future::plan(strategy = 'sequential')
-        
-        
-        # rm(sobjsub)
-        
-        #reformat table
-        #gene symbol
-        res <- cbind(rownames(res), res)
-        colnames(res)[1] <- 'gene_symbol'
-        rownames(res) <- NULL
-        
-        #add pct.diff
-        res$pct.diff <- res$pct.1 - res$pct.2
-        res$pct.max <- pmax(res$pct.1, res$pct.2)
-        
-        
-        # #add weight:
-        # # -log10 pvalue * sign LFC * abs value of percent difference
-        # # ie, significe of DE * sign of DE * num cells exp gene in that direction
-        # ## downweight mismatch sign vs pct diff genes... do this by squring them, which makes decimal smaller ##
-        # # add + 1 to abs pct diff --> do this to keep FGSEA scores high, otherwise we are actually dividing them by pct diff
-        # pctdiff <- res$pct.diff
-        # pctdiff[sign(pctdiff) != sign(res$avg_log2FC)] <- pctdiff[sign(pctdiff) != sign(res$avg_log2FC)] ^ 2
-        # pctdiff <- abs(pctdiff) + 1
-        # res$weight <- -log10(res$p_val) * res$avg_log2FC * pctdiff
-        
-        ## UPDATE DEC 7 2023, WEIGHT BY -LOG10(PVAL) * SIGN OF LFC
-        
-        ## prep weighted list ##
-        
-        #we have to deal with underflow...
-        # get -log10 pvalues, sort
-        scores <- -log10(res$p_val)
-        scores <- scores * sign(res$avg_log2FC)
-        names(scores) <- res$gene_symbol
-        
-        #sort by log pval with names
-        scores <- sort(scores,decreasing = T)
-        
-        
-        #also get logFC vector; for INf, we will sort them by LFC...
-        logFC_vec <- res$avg_log2FC; names(logFC_vec) <- res$gene_symbol
-        
-        
-        # fix the underflow...
-        scores <- scDAPP::fix_underflow(scores, logFC_vec)
-        
-        
-        #make sure scores is in order of genes...
-        ### update May 7 2024 --> there was an error in this before
-        # it caused scrambling of genes and incorrect pathway analysis :/
-        # scores <- scores[match(res$gene_symbol, res$gene_symbol)]
-        scores <- scores[match(res$gene_symbol, names(scores))]
-        
-        #put in res
-        res$weight <- scores
-        rm(scores, logFC_vec)
-        
-        #order by weight
-        res <- res[order(res$weight, decreasing = T),]
-        
-        res
-        
-        
-      })
-      
-      #name them by cluster
-      # use the nicelabs defined above
-      names( m_bycluster_crosscondition_de ) <- groupinglev_nicelabs
-      
-      
-      #remove empty clusters
-      m_bycluster_crosscondition_de <- m_bycluster_crosscondition_de[lengths(m_bycluster_crosscondition_de) > 0]
-      
-      
-      
-      
-      return(m_bycluster_crosscondition_de)
-      
-    })
-    
-    
-    
-    names(m_bycluster_crosscondition_de_comps) <- comps$labels
-    
-    
-    
+  names(groupinglev_nicelabs) <- groupinglevs
+  tested <- if (isTRUE(Pseudobulk_mode)) {
+    .test_all_pseudobulk(
+      sobjint, resolved, groupingvec, groupinglevs, DE_test, assay, slot,
+      padj_thres = crossconditionDE_padj_thres, min_cells = crossconditionDE_min.cells, workernum = workernum
+    )
+  } else {
+    .test_all_single_cell(sobjint, resolved, groupingvec, groupinglevs, DE_test, assay, slot)
   }
-  
-  
-  
-  
-  
-  # Keep the method-native result tables for CSV output. The object below is
-  # harmonized in-place afterward for the returned data.frame and filtering.
-  m_bycluster_crosscondition_de_comps_natural <- m_bycluster_crosscondition_de_comps
+  tested$untested$cluster <- unname(groupinglev_nicelabs[tested$untested$cluster])
+  names(tested$counts) <- unname(groupinglev_nicelabs[names(tested$counts)])
+  tested$results <- lapply(tested$results, function(by_cluster) {
+    stats::setNames(by_cluster, unname(groupinglev_nicelabs[names(by_cluster)]))
+  })
+  .warn_untested(tested$untested)
 
   # ---------------------------------------------------------------------------
-  # Harmonize column names to edgeR-style for downstream pathway analysis
+  # The same column names for every test, as edgeR has them
   # ---------------------------------------------------------------------------
   harmonize <- if (!isTRUE(Pseudobulk_mode)) {
     function(res) {
@@ -1526,8 +1233,7 @@ de_across_conditions_module <- function(sobjint,
     }
   } else if (identical(DE_test, 'DESeq2')) {
     function(res) {
-      counts_colnames <- grep("^(norm|raw)counts_", colnames(res), value = TRUE)
-      res <- res[, c("gene_symbol", "log2FoldChange", "pvalue", "padj", "pct.1", "pct.2", "pct.diff", "pct.max", "weight", counts_colnames)]
+      res <- res[, c("gene_symbol", "log2FoldChange", "pvalue", "padj", "pct.1", "pct.2", "pct.diff", "pct.max", "weight")]
       # FDR is DESeq2's own adjusted p-value, as in the CSV
       colnames(res)[2:4] <- c("logFC", "PValue", "FDR")
       res
@@ -1535,34 +1241,12 @@ de_across_conditions_module <- function(sobjint,
   } else {
     identity
   }
-  m_bycluster_crosscondition_de_comps <- lapply(m_bycluster_crosscondition_de_comps, lapply, harmonize)
-  
-  
-  # ---------------------------------------------------------------------------
-  # Flatten nested results to one data.frame; filter significant genes
-  # ---------------------------------------------------------------------------
-  de_results_all_natural <- .flatten_de_results(comps, m_bycluster_crosscondition_de_comps_natural, resolved$rows)
-  de_results_all <- .flatten_de_results(comps, m_bycluster_crosscondition_de_comps, resolved$rows)
-  
-  de_results_significant <- .filter_significant_de_results(
-    de_results_all,
-    crossconditionDE_padj_thres,
-    crossconditionDE_lfc_thres,
-    crossconditionDE_min.pct
-  )
-  de_sig_idx <- .significant_de_index(
-    de_results_all,
-    crossconditionDE_padj_thres,
-    crossconditionDE_lfc_thres,
-    crossconditionDE_min.pct
-  )
-  de_results_significant_natural <- de_results_all_natural[de_sig_idx, , drop = FALSE]
-  
+  de_results <- .flatten_de_results(comps, lapply(tested$results, lapply, harmonize), resolved$rows)
+
   # ---------------------------------------------------------------------------
   # Optional file output (skipped when outdir_int is missing)
   # ---------------------------------------------------------------------------
   save_results <- !missing(outdir_int) && !is.null(outdir_int) && nzchar(as.character(outdir_int)[1])
-  
   if (save_results) {
     out_dir <- file.path(outdir_int, "differentialexpression_crosscondition")
     dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
@@ -1573,42 +1257,223 @@ de_across_conditions_module <- function(sobjint,
       slot = slot,
       pseudobulk_mode = Pseudobulk_mode
     )
-    write.csv(
-      de_results_all_natural,
-      file.path(out_dir, paste0(file_stem, "_all.csv")),
-      quote = FALSE,
-      row.names = FALSE
+    significant <- .significant_de_index(
+      de_results, crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct
     )
-    write.csv(
-      de_results_significant_natural,
-      file.path(
-        out_dir,
-        paste0(
-          file_stem,
-          .de_thresholds_suffix(
-            crossconditionDE_padj_thres,
-            crossconditionDE_lfc_thres,
-            crossconditionDE_min.pct
-          ),
-          "_significant.csv"
-        )
-      ),
-      quote = FALSE,
-      row.names = FALSE
+    .write_de_tables(
+      tested$results, tested$counts, comps, resolved$rows, significant,
+      all_file = file.path(out_dir, paste0(file_stem, "_all.csv")),
+      significant_file = file.path(out_dir, paste0(
+        file_stem,
+        .de_thresholds_suffix(crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct),
+        "_significant.csv"
+      ))
     )
     .write_numdegs_summary(
-      de_results_significant,
+      de_results[significant, , drop = FALSE],
       comps,
       groupinglev_nicelabs,
       file.path(out_dir, paste0(file_stem, "_numDEGs_summary.csv")),
-      resolved$rows
+      resolved$rows,
+      tested$untested
     )
   }
-  
-  return(de_results_all)
-  
-  
+
+  attr(de_results, "untested") <- tested$untested
+  attr(de_results, "counts") <- tested$counts
+  de_results
 }
+
+# The reasons why clusters have no results, one warning per comparison and reason.
+.warn_untested <- function(untested) {
+  for (lab in unique(untested$label)) {
+    one <- untested[untested$label == lab, , drop = FALSE]
+    for (reason in unique(one$reason)) {
+      .warn("'", lab, "' has no results for ", paste(one$cluster[one$reason == reason], collapse = ", "), ": ", reason, ".")
+    }
+  }
+}
+
+.untested_rows <- function(label, reasons) {
+  data.frame(label = rep(label, length(reasons)), cluster = as.character(names(reasons)), reason = unname(reasons), stringsAsFactors = FALSE)
+}
+
+# All comparisons in all clusters, with counts summed per sample. Returns
+#   results: for each comparison, the table of each tested cluster
+#   counts: for each cluster, the raw and normalized counts of the samples that were tested. They are the
+#     same for every comparison.
+#   untested: label, cluster and reason
+.test_all_pseudobulk <- function(sobjint, resolved, clusters, cluster_levels, DE_test, assay, slot, padj_thres, min_cells, workernum) {
+  comps <- resolved$comps
+  samples <- as.character(resolved$sample_metadata$Code)
+  sums <- .sum_by_sample(
+    Seurat::GetAssayData(sobjint, assay = assay, layer = slot), as.character(sobjint$Code), as.character(clusters),
+    samples, cluster_levels
+  )
+  cores <- NULL
+  if (identical(DE_test, "Dream")) {
+    cores <- .dream_bpparam(workernum)
+    BiocParallel::bpstart(cores)
+    on.exit(BiocParallel::bpstop(cores))
+  }
+
+  results <- vector("list", nrow(comps))
+  names(results) <- comps$label
+  untested <- list()
+  counts <- list()
+  few_cells <- if (min_cells > 1) paste0(" with at least ", min_cells, " cells") else ""
+
+  # Comparisons with the same formula share the fit. Each is then tested with its own contrast.
+  for (row_idx in split(seq_len(nrow(comps)), comps$formula)) {
+    rows <- resolved$rows[row_idx]
+    fits <- lapply(cluster_levels, function(clust) {
+      message(clust)
+      gem <- round(sums[[clust]]$counts)
+      gem <- gem[, sums[[clust]]$n_cells >= max(1, min_cells), drop = FALSE]
+      gem <- gem[rowSums(gem) > 3, , drop = FALSE]      # low-expression genes
+      gem <- gem[, colSums(gem) > 10, drop = FALSE]     # empty pseudobulk samples
+      coldata <- resolved$sample_metadata[match(colnames(gem), samples), , drop = FALSE]
+      rownames(coldata) <- coldata$Code
+      fitted <- if (!ncol(gem) || !nrow(gem)) {
+        "no counts"
+      } else {
+        tryCatch(.fit_pseudobulk(gem, coldata, rows, DE_test, cores, length(samples)), error = conditionMessage)
+      }
+      list(samples = colnames(gem), fitted = fitted)
+    })
+    names(fits) <- cluster_levels
+
+    for (j in seq_along(rows)) {
+      row <- rows[[j]]
+      message('\n', row$label)
+      reasons <- character()
+      by_cluster <- list()
+      for (clust in cluster_levels) {
+        fitted <- fits[[clust]]$fitted
+        few <- .groups_without_replicates(row$view, fits[[clust]]$samples)
+        tab <- if (length(few)) {
+          paste0("fewer than two samples in ", paste(few, collapse = ", "), few_cells)
+        } else if (is.character(fitted)) {
+          fitted
+        } else if (is.null(fitted$weights[[j]])) {
+          "its samples cannot give this comparison"
+        } else {
+          tryCatch({
+            res <- .test_pseudobulk(fitted, j, padj_thres)
+            pct <- .pct_by_group(sums[[clust]], row$view, rownames(fitted$raw))
+            res <- cbind(res, pct[match(res$gene_symbol, pct$gene), -1, drop = FALSE])
+            if (fitted$type == "deseq2") {
+              .add_pseudobulk_gene_weights(res, "log2FoldChange", "pvalue")
+            } else {
+              .add_pseudobulk_gene_weights(res, "logFC", "PValue")
+            }
+          }, error = conditionMessage)
+        }
+        if (is.character(tab)) {
+          reasons[clust] <- sub("[.]$", "", tab)
+        } else {
+          by_cluster[[clust]] <- tab
+          counts[[clust]] <- list(normcounts = fitted$normalized, rawcounts = fitted$raw)
+        }
+      }
+      results[[row_idx[j]]] <- by_cluster
+      untested[[row_idx[j]]] <- .untested_rows(row$label, reasons)
+    }
+  }
+  list(results = results, counts = counts, untested = dplyr::bind_rows(untested))
+}
+
+# All comparisons in all clusters, cell against cell, with Seurat::FindMarkers(). Two groups only.
+# Returns the same as .test_all_pseudobulk(), without counts.
+.test_all_single_cell <- function(sobjint, resolved, clusters, cluster_levels, DE_test, assay, slot, min_cells = 5L) {
+  # SCT was fitted per sample. Its counts must be brought to one depth, once and with all cells.
+  sct <- inherits(sobjint[[assay]], "SCTAssay")
+  if (sct && length(levels(sobjint[[assay]])) > 1L) {
+    sobjint <- Seurat::PrepSCTFindMarkers(sobjint, assay = assay, verbose = FALSE)
+  }
+  results <- list()
+  untested <- list()
+  for (row in resolved$rows) {
+    c1 <- row$view$up
+    c0 <- row$view$down
+    message('\n', row$label)
+    reasons <- character()
+    by_cluster <- list()
+    for (clust in cluster_levels) {
+      message(clust)
+      cells <- which(clusters == clust & sobjint$Condition %in% c(c0, c1))
+      n <- table(factor(as.character(sobjint$Condition)[cells], levels = c(c0, c1)))
+      few <- names(n)[n < min_cells]
+      tab <- if (length(few)) {
+        paste0("fewer than ", min_cells, " cells in ", paste(few, collapse = ", "))
+      } else {
+        tryCatch({
+          sub <- sobjint[, cells]
+          find <- function(...) {
+            Seurat::FindMarkers(
+              sub, logfc.threshold = 0, min.pct = 0, ident.1 = c1, ident.2 = c0,
+              assay = assay, slot = slot, group.by = "Condition", test.use = DE_test, ...
+            )
+          }
+          # With SCT, the depth was corrected above. A part of the object cannot do it again.
+          res <- if (sct) find(recorrect_umi = FALSE) else find()
+          res <- cbind(gene_symbol = rownames(res), res)
+          rownames(res) <- NULL
+          res$pct.diff <- res$pct.1 - res$pct.2
+          res$pct.max <- pmax(res$pct.1, res$pct.2)
+          .add_pseudobulk_gene_weights(res, "avg_log2FC", "p_val")
+        }, error = conditionMessage)
+      }
+      if (is.character(tab)) reasons[clust] <- sub("[.]$", "", tab) else by_cluster[[clust]] <- tab
+    }
+    results[[row$label]] <- by_cluster
+    untested[[row$label]] <- .untested_rows(row$label, reasons)
+  }
+  list(results = results, counts = list(), untested = dplyr::bind_rows(untested))
+}
+
+# The result tables with the test's own column names, one cluster at a time. The counts of the samples are
+# added here: repeated for every comparison, they can take many GB in memory.
+# significant: for the rows in this order.
+.write_de_tables <- function(results, counts, comps, rows, significant, all_file, significant_file) {
+  samples <- unique(unlist(lapply(counts, function(x) colnames(x$rawcounts))))
+  done <- 0L
+  append <- FALSE
+  for (i in seq_along(results)) {
+    for (clust in names(results[[i]])) {
+      res <- results[[i]][[clust]]
+      out <- cbind(
+        label = comps$label[i], formula = comps$formula[i], c0 = comps$c0[i], c1 = comps$c1[i],
+        contrast = comps$contrast[i], up_label = rows[[i]]$view$up, down_label = rows[[i]]$view$down,
+        cluster = clust, res
+      )
+      for (kind in names(counts[[clust]])) {
+        x <- counts[[clust]][[kind]]
+        x <- x[match(res$gene_symbol, rownames(x)), match(samples, colnames(x)), drop = FALSE]
+        colnames(x) <- paste0(kind, "_", samples)
+        out <- cbind(out, x)
+      }
+      keep <- significant[done + seq_len(nrow(res))]
+      done <- done + nrow(res)
+      data.table::fwrite(out, all_file, append = append, quote = FALSE, na = "NA")
+      data.table::fwrite(out[keep, , drop = FALSE], significant_file, append = append, quote = FALSE, na = "NA")
+      append <- TRUE
+    }
+  }
+  if (!append) for (f in c(all_file, significant_file)) data.table::fwrite(.flatten_de_results(comps, list(), rows), f)
+}
+
+# Normalized counts of the samples in one cluster, as columns normcounts_<Code>, added to its DE results.
+# de_results: the whole table of de_across_conditions_module(). Older tables have the columns themselves.
+.add_sample_counts <- function(res, de_results, cluster) {
+  x <- attr(de_results, "counts")[[cluster]]$normcounts
+  if (is.null(x) || any(startsWith(names(res), "normcounts_"))) return(res)
+  x <- x[match(res$gene_symbol, rownames(x)), , drop = FALSE]
+  colnames(x) <- paste0("normcounts_", colnames(x))
+  rownames(x) <- NULL
+  cbind(res, x)
+}
+
 # Propeller's test for any design: a moderated t-test on the transformed proportions. The same model as
 # speckle::propeller.ttest(), and with `block`, as its vignette for paired samples.
 # weights: one per column of the design. Returns one row per cluster, smallest p-value first.
@@ -1809,7 +1674,7 @@ de_results_by_cluster <- function(de_results, label) {
     mean_of <- function(g) if (paste0("PropMean.", g) %in% names(df)) df[[paste0("PropMean.", g)]] else NA_real_
     data.frame(
       cluster = .clean_composition_cluster_label(display),
-      significant = df$P.Value < 0.05,
+      significant = .logical_na_false(df$P.Value < 0.05),
       PropMean_c1 = mean_of(view$up),
       PropMean_c0 = mean_of(view$down),
       PropRatio = df$PropRatio,
@@ -1822,10 +1687,10 @@ de_results_by_cluster <- function(de_results, label) {
     display <- as.character(df$cluster)
     data.frame(
       cluster = .clean_composition_cluster_label(display),
-      significant = df$p < 0.05,
+      significant = .logical_na_false(df$p < 0.05),   # one cluster holds every cell, and has no p-value
       PropMean_c1 = df$c1prop,
       PropMean_c0 = df$c0prop,
-      PropRatio = df$asin_ratio,
+      PropRatio = df$PropRatio,
       Tstatistic = NA_real_,
       P.Value = df$p,
       FDR = df$FDR,
@@ -2223,7 +2088,7 @@ ORA_cluster_markers_msigdb_celltype_module <- function(marker_results,
   celltype_subcat <- .msigdb_celltype_gs_subcat()
   term2gene <- pathways[pathways$gs_subcat == celltype_subcat, c("gs_name", "gene_symbol"), drop = FALSE]
   if (!nrow(term2gene)) {
-    warning("No MSigDB cell-type gene sets found in pathways table.", call. = FALSE)
+    .warn("No MSigDB cell-type gene sets found in pathways table.", call. = FALSE)
     empty <- .ora_marker_msigdb_celltype_results_empty()
     return(.save_celltype_marker_prediction_outputs(
       ora_results = empty,
@@ -2240,7 +2105,7 @@ ORA_cluster_markers_msigdb_celltype_module <- function(marker_results,
     pathway_genes <- unique(as.character(term2gene$gene_symbol))
     overlap_n <- length(intersect(marker_genes, pathway_genes))
     if (overlap_n < min_genes) {
-      warning(
+      .warn(
         "Low overlap (", overlap_n, " genes) between cluster marker genes and MSigDB ",
         celltype_subcat, " gene symbols for context ", context_label,
         ". Check that marker genes use the same identifier type as msigdbr (e.g. symbols, not Ensembl IDs).",
@@ -2253,18 +2118,14 @@ ORA_cluster_markers_msigdb_celltype_module <- function(marker_results,
   clusters <- clusters[!is.na(clusters)]
 
   if (workernum > 1L) {
-    cl <- parallel::makeCluster(workernum, rscript_args = c("--no-init-file", "--no-site-file", "--no-environ"))
+    cl <- .make_cluster(workernum, rscript_args = c("--no-init-file", "--no-site-file", "--no-environ"))
     doParallel::registerDoParallel(cl)
     on.exit(parallel::stopCluster(cl), add = TRUE)
 
     clust_res <- foreach::foreach(
       clust = clusters,
       .packages = c("clusterProfiler"),
-      .export = c(
-        ".select_cluster_marker_genes", "marker_results", "term2gene",
-        "marker_padj_thres", "top_markers_per_cluster", "min_genes",
-        "pathway_padj_thres", "context_label", "celltype_subcat"
-      ),
+      .export = ".select_cluster_marker_genes",   # foreach finds the variables of this function itself
       .noexport = c("pathways"),
       .verbose = FALSE
     ) %dopar% {
@@ -2898,6 +2759,7 @@ preppathways_pathwayanalysis_crosscondition_module <- function(species,
         entry <- pathway_analysis_mainlist[[catname]][[cl]]
         gseares <- if (is.data.frame(entry)) entry else entry$gseares
         de_sub <- de_results[de_results$label == lab & de_results$cluster == cl, , drop = FALSE]
+        de_sub <- .add_sample_counts(de_sub, de_results, cl)
         one <- .pathway_leading_edge_heatmap(
           rows = .pathway_score_rows(rows, gseares),
           de_table = de_sub,
@@ -2980,6 +2842,7 @@ pathway_comparison_figures <- function(pathway_results,
         rows <- kept[as.character(kept$cluster) == cl, , drop = FALSE]
         gseares <- cat_rows[as.character(cat_rows$cluster) == cl, , drop = FALSE]
         de_sub <- de_results[de_results$label == label & de_results$cluster == cl, , drop = FALSE]
+        de_sub <- .add_sample_counts(de_sub, de_results, cl)
         cluster_heats[[cl]] <- .pathway_leading_edge_heatmap(
           rows = .pathway_score_rows(rows, gseares),
           de_table = de_sub,
@@ -3127,6 +2990,11 @@ pathwayanalysis_crosscondition_module <- function(de_results,
   
   
   
+  # One set of workers for all comparisons and categories. Starting them takes seconds each time.
+  cl <- .make_cluster(workernum, rscript_args = c("--no-init-file", "--no-site-file", "--no-environ"))
+  on.exit(parallel::stopCluster(cl), add = TRUE)
+  doParallel::registerDoParallel(cl)
+
   pathway_pieces <- list()
 
   for (compidx in seq_len(nrow(comparisons))) {
@@ -3153,9 +3021,6 @@ pathwayanalysis_crosscondition_module <- function(de_results,
     ### loop thru pathway categories
     names(pwaycats) <- pwaycats
     
-    #set gene universe
-    pwaycat <- pwaycats[1] #for testing
-    
     pathway_analysis_mainlist <- lapply(pwaycats, function(pwaycat){
       
       message('\n\n', pwaycat, '\n\n')
@@ -3169,11 +3034,6 @@ pathwayanalysis_crosscondition_module <- function(de_results,
       pwayl = split(term2gene$gene_symbol, term2gene$gs_name)
       rm(term2gene)
       
-      
-      #get list of pathways upreg in each cluster
-      
-      cl <- parallel::makeCluster(workernum, rscript_args = c("--no-init-file", "--no-site-file", "--no-environ"))
-      doParallel::registerDoParallel(cl)
       
       
       
@@ -3204,14 +3064,14 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           
           gseares <- as.data.frame(gseares)
           
-          # redo only pathways whose NES is NA, with 1000 simple permutations
+          # redo only pathways whose NES is NA, with 10,000 simple permutations. The first try used 1,000.
           na_ids <- gseares$pathway[is.na(gseares$NES)]
           if (length(na_ids)) {
             set.seed(pathway_seed)
             redo <- fgsea::fgsea(
               pathways = pwayl[na_ids],
               stats = gl,
-              nPermSimple = 1000,
+              nPermSimple = 10000,
               nproc = 1
             )
             redo <- as.data.frame(redo)
@@ -3251,9 +3111,6 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           
           
         } #per-cluster loop for this pathway category loop end
-      
-      parallel::stopCluster(cl)
-      
       
       names(pwayres_DE_across_conditions_per_cluster) <- clusters
       
@@ -3329,7 +3186,7 @@ pathwayanalysis_crosscondition_module <- function(de_results,
           
           #save CSVs
           
-          subcatout_clustdir <- paste0(subcatout, '/', clust, '/')
+          subcatout_clustdir <- paste0(subcatout, '/', .file_name(clust), '/')
           
           suppressWarnings(dir.create(subcatout_clustdir, recursive = T))
           
@@ -3561,7 +3418,7 @@ ORA_crosscondition_module <- function(de_results,
   
   
   thresholds <- crosscondition_de_threshold_defaults(
-    any(startsWith(names(de_results), "rawcounts_")),   # only pseudobulk tables have counts
+    !"qvalue_bonferroni" %in% names(de_results),   # only the tables of single-cell mode have it
     crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct
   )
   
@@ -3591,6 +3448,10 @@ ORA_crosscondition_module <- function(de_results,
   
   
   
+  cl <- .make_cluster(workernum, rscript_args = c("--no-init-file", "--no-site-file", "--no-environ"))
+  on.exit(parallel::stopCluster(cl), add = TRUE)
+  doParallel::registerDoParallel(cl)
+  
   pathway_analysis_mainlist_comps <- lapply(seq_len(nrow(comparisons)), function(compidx){
     
     up_label <- comparisons$up_label[compidx]
@@ -3607,6 +3468,8 @@ ORA_crosscondition_module <- function(de_results,
     sig <- filter_significant_de_results(
       de_sub, thresholds$padj, thresholds$lfc, thresholds$min_pct
     )[c("cluster", "gene_symbol", "logFC")]
+    # The background: genes that could have been found, which are those tested in the cluster
+    tested <- split(as.character(de_sub$gene_symbol), factor(de_sub$cluster, levels = clusters))
     
     pwayoutdir <- paste0(outdir_int, '/overrepresentation_pathway_analysis/', lab, '/')
     if( !dir.exists(pwayoutdir) ){ dir.create(pwayoutdir, recursive = T) }
@@ -3614,9 +3477,6 @@ ORA_crosscondition_module <- function(de_results,
     
     ### loop thru pathway categories
     names(pwaycats) <- pwaycats
-    
-    #set gene universe
-    pwaycat <- pwaycats[1] #for testing
     
     pathway_analysis_mainlist <- lapply(pwaycats, function(pwaycat){
       
@@ -3627,16 +3487,9 @@ ORA_crosscondition_module <- function(de_results,
       term2gene <- pathways[pathways$gs_subcat == pwaycat,c('gs_name', 'gene_symbol')]
       
       
-      #get list of pathways upreg in each cluster
-      
-      cl <- parallel::makeCluster(workernum, rscript_args = c("--no-init-file", "--no-site-file", "--no-environ"))
-      doParallel::registerDoParallel(cl)
-      
-      
-      clust = clusters[1] #for test
       
       #pwayres_DE_across_conditions_per_cluster <- lapply(clusters, function(clust){
-      pwayres_DE_across_conditions_per_cluster <- foreach(clust = clusters,
+      pwayres_DE_across_conditions_per_cluster <- foreach(clust = clusters, universe = tested,
                                                           .packages = c('clusterProfiler'),
                                                           .export = c('sig', 'pathway_padj_thres', 'up_label', 'down_label'),
                                                           .noexport = c('pathways', 'de_sub', 'de_results'),
@@ -3669,39 +3522,19 @@ ORA_crosscondition_module <- function(de_results,
             
             
             
-            ## run cluster profiler; any error, let's just return a null, maybe dangerous
-            tryCatch(
-              
-              expr = {
-                
-                ora_res <- enricher(genenames,
-                                    TERM2GENE = term2gene,
-                                    qvalueCutoff = pathway_padj_thres,
-                                    pvalueCutoff = 1
-                                    
-                )
-                
-              },
-              
-              error = function(e){
-                
-                ora_res <- data.frame()
-                
-              }
-              
+            # NULL if no gene is in any pathway. An error in one cluster does not stop the others.
+            ora_res <- tryCatch(
+              clusterProfiler::enricher(
+                genenames,
+                universe = universe,
+                TERM2GENE = term2gene,
+                qvalueCutoff = pathway_padj_thres,
+                pvalueCutoff = 1
+              ),
+              error = function(e) NULL
             )
-            
-            
-            
-            #clusterProfiler has its own trycatch, which returns NULL... i guess we'll use ours though
-            if(length(ora_res) == 0){ora_res <- data.frame()}
-            
-            
-            #return null if none 
-            if(nrow(ora_res) == 0){return()}
-            
-            #don't use their useless class, just a less useful data.frame
             ora_res <- as.data.frame(ora_res)
+            if(nrow(ora_res) == 0){return()}
             
             
             # add a direction column
@@ -3730,9 +3563,6 @@ ORA_crosscondition_module <- function(de_results,
           
           
         } #per-cluster loop for this pathway category loop end
-      
-      parallel::stopCluster(cl)
-      
       
       names(pwayres_DE_across_conditions_per_cluster) <- clusters
       
@@ -3814,7 +3644,7 @@ ORA_crosscondition_module <- function(de_results,
           
           
           #csv file
-          subcatout_clustdir_gseares <- paste0(subcatout, '/significantpathways_', clust, '.csv')
+          subcatout_clustdir_gseares <- paste0(subcatout, '/significantpathways_', .file_name(clust), '.csv')
           
           
           
@@ -3988,7 +3818,7 @@ compositional_analysis_module <- function(sobjint,
   require(speckle) #package with propeller test
 
   if(missing(grouping_variable)){grouping_variable = "seurat_clusters"}
-  if(missing(compositional_test)){warning("No compositional test selected, will use chisq test"); compositional_test = 'chisq'}
+  if(missing(compositional_test)){.warn("No compositional test selected, will use chisq test"); compositional_test = 'chisq'}
   if(missing(fill_barplots)){fill_barplots = T}
 
   # What each row compares, and which samples and directions belong to it
@@ -3999,7 +3829,7 @@ compositional_analysis_module <- function(sobjint,
   colors <- .metadata_colors(sample_metadata, sobjint@misc$scDAPP_colors)
 
   outdir_comp <- paste0(outdir_int, '/compositional_proportion_analysis/')
-  dir.create(outdir_comp, recursive = T)
+  .make_dir(outdir_comp)
 
   ### get the composition table
 
@@ -4082,7 +3912,7 @@ compositional_analysis_module <- function(sobjint,
     shown <- view$samples[view$samples$Code %in% colnames(proptab), , drop = FALSE]
     empty <- setdiff(levels(shown$group), as.character(shown$group))
     if (length(empty)) {
-      warning(
+      .warn(
         "Skipping composition for comparison '", lab, "': no samples left in ",
         paste(empty, collapse = ", "), ".",
         call. = FALSE
@@ -4121,7 +3951,7 @@ compositional_analysis_module <- function(sobjint,
         design <- stats::model.matrix(row$fixed, sample_metadata)
         weights <- .estimable_contrast(design, row$weights)
         if (is.null(weights)) {
-          warning("Skipping composition for comparison '", lab, "': its samples cannot give this comparison.", call. = FALSE)
+          .warn("Skipping composition for comparison '", lab, "': its samples cannot give this comparison.", call. = FALSE)
           return(NULL)
         }
         block <- if (length(row$random)) sample_metadata[[row$random]]
@@ -4155,7 +3985,7 @@ compositional_analysis_module <- function(sobjint,
           comp_hm, bar, column_split, col_fun, if (view$two_sided) two_colors
         )
       } else {
-        warning(
+        .warn(
           "Skipping composition heatmap for comparison '", lab,
           "': no clusters matched the proportion table.",
           call. = FALSE
@@ -4181,7 +4011,7 @@ compositional_analysis_module <- function(sobjint,
       c0tot <- unname(tots[as.character(c0)])
       if (length(c1tot) != 1L || length(c0tot) != 1L ||
           is.na(c1tot) || is.na(c0tot) || c1tot == 0 || c0tot == 0) {
-        warning(
+        .warn(
           "Skipping composition for comparison '", lab,
           "': one condition has no cells.",
           call. = FALSE
@@ -4189,7 +4019,7 @@ compositional_analysis_module <- function(sobjint,
         return(NULL)
       }
       if (!all(c(as.character(c1), as.character(c0)) %in% colnames(cells_condtab))) {
-        warning(
+        .warn(
           "Skipping composition for comparison '", lab,
           "': condition columns are missing from the cell counts.",
           call. = FALSE
@@ -4204,7 +4034,7 @@ compositional_analysis_module <- function(sobjint,
       keep_cl[is.na(keep_cl)] <- FALSE
       cells_condtab <- cells_condtab[keep_cl, , drop = FALSE]
       if (!nrow(cells_condtab)) {
-        warning(
+        .warn(
           "Skipping composition for comparison '", lab,
           "': no cluster has cells in c0 or c1.",
           call. = FALSE
@@ -4224,12 +4054,12 @@ compositional_analysis_module <- function(sobjint,
         x = c(vec[1, 1], vec[1, 2])
         n = c(c1tot, c0tot)
 
-        pt <- prop.test(x = x, n = n)
+        pt <- suppressWarnings(prop.test(x = x, n = n))
 
         ptdf <- data.frame(cluster = clust,
                            c1prop = pt$estimate[1],
                            c0prop = pt$estimate[2],
-                           asin_ratio = plogis(pt$estimate[1]) / plogis(pt$estimate[2]),
+                           PropRatio = pt$estimate[1] / pt$estimate[2],
                            difference = pt$estimate[1] - pt$estimate[2],
                            p = pt$p.value,
                            row.names = NULL)
@@ -4243,11 +4073,8 @@ compositional_analysis_module <- function(sobjint,
       #make results to data.frame
       clust_proptest_resdf <- dplyr::bind_rows(clust_proptest_res)
 
-      # asin ratio = Inf, means c0 was zero..
-      clust_proptest_resdf$asin_ratio[clust_proptest_resdf$asin_ratio == Inf] <- 1
-
       #add FDR
-      clust_proptest_resdf$FDR <- p.adjust(clust_proptest_resdf$p)
+      clust_proptest_resdf$FDR <- p.adjust(clust_proptest_resdf$p, method = "BH")
 
       #sort by directional pvalue?
       # dirpval <- -log1p(clust_proptest_resdf$p) * sign(clust_proptest_resdf$difference)
@@ -4256,9 +4083,6 @@ compositional_analysis_module <- function(sobjint,
 
       #sort by difference, deprecated
       clust_proptest_resdf <- clust_proptest_resdf[order(clust_proptest_resdf$difference, decreasing = T),]
-
-      #sort by "asin ratio"
-      # clust_proptest_resdf <- clust_proptest_resdf[order(clust_proptest_resdf$asin_ratio, decreasing = T),]
 
       #subset table of proportions
       comp_proptab <- proptab[, shown$Code, drop = FALSE]
@@ -4282,7 +4106,7 @@ compositional_analysis_module <- function(sobjint,
           comp_hm, propmat_annot, column_split, col_fun, two_colors
         )
       } else {
-        warning(
+        .warn(
           "Skipping composition heatmap for comparison '", lab,
           "': no clusters matched the proportion table.",
           call. = FALSE
@@ -4309,7 +4133,7 @@ compositional_analysis_module <- function(sobjint,
       )
     }
 
-    dir.create(outdir_comp_thiscomparison, recursive = T)
+    .make_dir(outdir_comp_thiscomparison)
 
     compresfile <- paste0(outdir_comp_thiscomparison, '/CompositionAnalysis.csv')
     write.csv(compres, file = compresfile, quote = F)

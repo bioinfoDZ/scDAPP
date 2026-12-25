@@ -26,6 +26,14 @@ test_that("every contrast is tested, in the right direction and in log2", {
   expect_equal(color(got$drug_KO$graph, "fill"), color(got$drug_KO$beeswarm, "colour")); expect_equal(color(got$drug_KO$graph, "fill"), c("#2166AC", "#B2182B"))
 })
 
+test_that("Milo starts from 10% of the cells, or 5% from 30,000 cells on, and says so", {
+  expect_equal(vapply(c(100, 29999, 30000, 250000), scDAPP:::.milo_prop, 0), c(0.1, 0.1, 0.05, 0.05))
+  info <- function() quiet(milo_neighbourhood_da_module(obj, comps[1, ], md, out_dir(), "seurat_clusters", "pca", "umap", milo_k = 20))$run_info
+  small <- info(); expect_equal(small$prop, 0.1)
+  local_mocked_bindings(.milo_prop = function(n_cells) 0.05, .package = "scDAPP"); large <- info()
+  expect_equal(large$prop, 0.05); expect_lt(large$n_nhoods, small$n_nhoods)
+})
+
 test_that("weights are written out for limma", {
   text <- scDAPP:::.milo_contrast_string
   expect_equal(text(c(0, 1, 0), c("i", "a", "b")), "a"); expect_equal(text(c(0, 1, -1), c("i", "a", "b")), "a - b")

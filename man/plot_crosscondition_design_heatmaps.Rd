@@ -16,8 +16,9 @@ plot_crosscondition_design_heatmaps(
 }
 \arguments{
 \item{de_table}{Significant DE rows for one cluster. Must include
-\code{gene_symbol}, \code{logFC}, and \code{rawcounts_} columns named by
-sample \code{Code}.}
+\code{gene_symbol}, \code{logFC}, and \code{normcounts_} columns named by
+sample \code{Code}, as in the CSV files of the DE results. The heatmaps show
+them as \code{log1p()}, scaled for each gene.}
 
 \item{sample_metadata}{Sample table with \code{Code} and the formula
 variables. Samples follow the factor levels, or first appearance when a

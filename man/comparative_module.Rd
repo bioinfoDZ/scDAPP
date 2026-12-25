@@ -22,7 +22,13 @@ comparative_module(
   workernum = 1L,
   render_html = TRUE,
   verbose = TRUE,
-  saving_algorithm = "qs2"
+  saving_algorithm = "qs2",
+  crossconditionDE_padj_thres = NULL,
+  crossconditionDE_lfc_thres = NULL,
+  crossconditionDE_min.pct = NULL,
+  crossconditionDE_min.cells = 10L,
+  pathway_padj_thres = 0.1,
+  pcs_int = NULL
 )
 }
 \arguments{
@@ -37,7 +43,8 @@ are copied onto those names.}
 \item{outdir}{Output directory for the comparative run and HTML report.}
 
 \item{grouping_variable}{Metadata column that defines the groups, such as
-called cell types. Results are computed within each level of this column.}
+called cell types. Results are computed within each level of this column.
+Cells without a value are left out.}
 
 \item{sample_column}{Sample id column on the object. Default \code{"Code"}.}
 
@@ -70,11 +77,26 @@ default: \code{EdgeR-LRT} when \code{Pseudobulk_mode} is \code{TRUE},
 
 \item{workernum}{Workers for DE and pathways.}
 
-\item{render_html}{Write \code{comparative_module_report.html} in \code{outdir}.}
+\item{render_html}{Write \code{comparative_module_report.html} in \code{outdir}. It has the
+sections of the main pipeline report for the analyses that were run. If the
+report cannot be made, a warning is given and the results are still returned.}
 
 \item{verbose}{Print progress.}
 
 \item{saving_algorithm}{\code{"qs2"} or \code{"rds"}.}
+
+\item{crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct}{Cutoffs for calling
+DEGs. \code{NULL} uses \code{crosscondition_de_threshold_defaults()}.}
+
+\item{crossconditionDE_min.cells}{Pseudobulk only: a sample is used in a group
+of cells if it has at least this many of them. Default 10.}
+
+\item{pathway_padj_thres}{Adjusted P value cutoff for GSEA and ORA. Default 0.1.}
+
+\item{pcs_int}{Number of PCs for Milo. \code{NULL} uses the number that the
+clusters of the object were made with. The pipeline records it in
+\code{sobjint@misc$scDAPP}, and in older objects it is part of the name of
+the cluster column.}
 }
 \value{
 List with the object used, \code{grouping_variable}, comparative
@@ -95,6 +117,6 @@ unless \code{render_html = FALSE}.
 
 Assay, slot, and Milo reductions follow the parent integration method, read
 from \code{sobjint@misc$scDAPP$integration_method} unless
-\code{integration_method} is passed. Milo uses every column of the clustering
-reduction.
+\code{integration_method} is passed. Milo uses the PCs that the clusters of the
+object were made with, see \code{pcs_int}.
 }

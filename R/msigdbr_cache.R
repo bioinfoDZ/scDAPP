@@ -84,7 +84,7 @@ resolve_msigdbr_cache_dir <- function(cache_dir = NULL, fallback_dir = NULL) {
   if (!is.null(fallback_dir) && nzchar(fallback_dir)) {
     fb <- file.path(fallback_dir, "msigdbr_cache")
     if (.msigdbr_cache_dir_writable(fb)) {
-      warning(
+      .warn(
         "Could not write msigdbr cache to user/XDG/R cache locations; ",
         "using fallback directory: ", fb,
         call. = FALSE
@@ -206,7 +206,7 @@ msigdbr_cache_path <- function(species,
   present <- unique(pathways$gs_subcat)
   empty <- setdiff(pwaycats, present)
   if (length(empty)) {
-    warning(
+    .warn(
       "Prepared msigdbr pathways have no gene sets for: ",
       paste(empty, collapse = ", "),
       call. = FALSE

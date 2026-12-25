@@ -43,6 +43,8 @@ Alternatively, the pipeline accepts Seurat objects if `input_seurat_obj` is set 
 
 Save each Seurat object as individual .rds files using the `saveRDS()` R command or .qs2 files using the "qs2" library: `qs2::qs_save()`. Each sample should be named "SampleXYZ1.rds" and so on. The sample names should match the "Sample" column of the `sample_metadata.csv` file as explained below. The pipeline will use the "RNA" assay and the "counts" layer/slot of the Seurat objects.
 
+The integration writes its own cell metadata columns `Barcode`, `scBarcode`, `barcodes`, `Set`, `UMI`, `nGene`, `mito`, `sizefactor` and `Cluster`. If your objects already have columns with these names, they are kept as `input_Barcode`, `input_Cluster` and so on.
+
 For [hashed](https://cite-seq.com/cell-hashing/) or [multiplexed](https://www.10xgenomics.com/support/software/cell-ranger/latest/analysis/running-pipelines/cr-3p-multi) inputs, this option can also be used. We recommend splitting all of the samples apart into separate Seurat objects even if they are from the same hash / CMO pool, thus, batch correction occurs 
 
 Additionally, as of v1.3.1 (released mid May 2025), you can now pre-compute QC-related metrics like "percent.mito", "percent.hemoglobin" or "Phase" in the input Seurat objects, thus allowing you to pass these to the automated QC steps if using Seurat objects as input. This is useful for working with organisms besides human/mouse (for which the pipeline will auto-detect gene symbols for mitochondrial and hemoglobin genes).
@@ -270,13 +272,13 @@ scDAPP v2.0 allows you to select from a suite of intergration methods: `RISC` is
 - **Vectorized computation.** `RISC::scMultiIntegrate()` builds a dense reference-cells × all-cells matrix and fits its OLS correction one gene at a time. `RISC_Fast` computes the same embedding from a much smaller matrix and the same OLS correction in one pass. In the stability sweep it skips the OLS correction (clustering never reads it), computes one reference SVD per bootstrap replicate for every PC count, and builds each neighbour graph once for all resolutions. This is what makes large stability sweeps practical.
 - **No eigen adjustment.** With its default `adjust = TRUE`, RISC builds `pcs - ceiling(pcs / 10)` components when `pcs` is above 10 (15 → 13, 50 → 45), while scDAPP clusters and runs UMAP on `pcs` columns. The extra columns carry no signal: they are arbitrary directions with zero singular value, and they change when the random seed changes. `RISC_Fast` builds exactly `pcs` components and uses all of them.
 
-At 10 PCs or fewer, `RISC_Fast` gives the same embedding and clusters as `RISC`. Above 10 PCs the embedding is wider by `ceiling(pcs / 10)` real components and has no noise columns, so clusters and stability scores differ from `RISC` runs. Do not mix `RISC` and `RISC_Fast` results, or resume one from the other's `RawOuts/`.
+At 10 PCs or fewer, `RISC_Fast` gives the same embedding and clusters as `RISC`. Above 10 PCs the embedding is wider by `ceiling(pcs / 10)` real components and has no noise columns, so clusters and stability scores differ from `RISC` runs. Do not mix `RISC` and `RISC_Fast` results.
 
 We compared the two methods at `pcs_int = 10` and `res_int = 0.5` on 6 samples (40,610 cells, one comparison), running each method twice. The embedding matched up to the sign of each component (largest difference after flipping signs: 1.9e-15), and every cell had the same 10 nearest neighbours. Clusters were identical (17 in both, ARI = 1), the `Integrated_RISC` assay and cluster markers matched to within about 1e-13, and the pseudobulk DE, Milo and propeller output files were byte-identical. The integrated UMAP was the one visible difference: the median cell moved 0.31 units on a layout about 25 units wide. UMAP amplifies the tiny numerical differences between the two embeddings, and nothing downstream reads the UMAP. Each method's own rerun gave a bit-identical UMAP. `RISC_Fast` also stores only `pcs` columns in the `pca` reduction, where `RISC` stores 50. No step reads past column `pcs_int`.
 
 In that test, `RISC_Fast` finished in 33 minutes and `RISC` in 43 minutes. The integration step took 6.5 versus 16.6 minutes, and peak memory was about the same. The difference grows with the stability sweep: see [Memory and Time Allocation](#memory-and-time-allocation).
 
-For `HarmonyIntegration`, `CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, and `RPCAIntegration_SCT`, integration uses Seurat v5 `IntegrateLayers` on a merged object (no RISC reference sample). Batch-corrected signal is stored in **reductions**, not a merged `integrated` expression assay; see [Integration assays and reductions](#integration-assays-and-reductions). **Read [Integration runtime expectations](#integration-runtime-expectations) before choosing RPCA methods** — they can be extremely slow compared to CCA or Harmony.
+For `HarmonyIntegration`, `CCAIntegration`, `RPCAIntegration`, `CCAIntegration_SCT`, and `RPCAIntegration_SCT`, integration uses Seurat v5 `IntegrateLayers` on a merged object (no RISC reference sample). Batch-corrected signal is stored in **reductions**, not a merged `integrated` expression assay; see [Integration assays and reductions](#integration-assays-and-reductions). Run times are in [Integration runtime expectations](#integration-runtime-expectations).
 
 
 #### `risc_reference`: RISC reference selection (`integration_method = "RISC"` or `"RISC_Fast"` only)
@@ -360,12 +362,13 @@ These parameters allow for control of sophisticated analysis methods.
 - `msigdb_celltype_ora_marker_padj_thres` - numeric, default 0.05. Adjusted p-value cutoff for cluster marker genes included in MSigDB cell-type ORA.
 - `msigdb_celltype_ora_top_markers` - integer, default 100. Maximum markers per cluster (after padj filter) ranked by marker `score`.
 
-- `run_ORA` - T/F, default is F. Whether to run OverRepresentation Analysis (ORA) using fisher exact tests as implemented in `clusterProfiler::enricher()`. clusterProfiler must be installed for this. Will save table outputs.
+- `run_ORA` - T/F, default is F. Whether to run OverRepresentation Analysis (ORA) using fisher exact tests as implemented in `clusterProfiler::enricher()`. clusterProfiler must be installed for this. The background is the genes that were tested in the cluster. Saves tables, and shows the top pathways of each comparison in the report.
 
 
 - `run_MILO` - T/F, default FALSE. When TRUE and `Pseudobulk_mode` is TRUE, run neighborhood differential abundance with [Milo](https://github.com/MarioniLab/miloR) after the cluster compositional section. Requires Bioconductor `miloR` (`BiocManager::install("miloR")`). The graph is built on the integrated clustering embedding. Each `comps` row is one contrast, using the same formula and contrast as pseudobulk DE. Log fold changes are log2. Formulas with `(1|Patient)` need a miloR version with a fix from December 2026: see [Installation.md](Installation.md#paired-samples-with-milo). Results and plots are saved under `multisample_integration/differential_abundance_Milo/`. The HTML report prints the size histogram, and for each comparison a beeswarm, a UMAP neighborhood graph, an MA plot, the top 20 neighborhoods with SpatialFDR below `milo_spatial_fdr`, a per-cluster count of all significant neighborhoods, and an alluvial plot plus two-way heatmap for those top 20 only. When `Pseudobulk_mode` is FALSE the section says Milo was skipped, because the test needs replicate samples.
 - `milo_k` - `"auto"` (default) or a positive integer. `"auto"` sets k to `min(5 * n_samples, milo_k_max, n_cells - 1)`. That 5-per-sample rule is the Milo maintainer's neighborhood-size guideline. k is not shrunk to the smallest sample.
 - `milo_k_max` - positive integer, default 100. Used only when `milo_k` is `"auto"`. If 5 times the sample count is larger, k is capped and the report says so. Pass an integer `milo_k` to go higher. Milo does not treat 50 as a maximum.
+- Milo starts neighborhoods from a random 10% of the cells, or 5% from 30,000 cells on, as its guide suggests. There is no setting for this. The share used is in the report and in `milo_run_info.csv`.
 - `milo_spatial_fdr` - numeric, default 0.1. Neighborhoods with SpatialFDR below this cutoff are reported as significant. SpatialFDR is a false-discovery rate that gives less weight to neighborhoods that share cells.
 
 ## QC filtering parameters
@@ -412,6 +415,8 @@ Please note, as of v1.3.0 (after ~Jan 3 2025), it is now possible to pre-calcula
 - `crossconditionDE_padj_thres` numeric; adjusted p value threshold for DEG counting and ORA gene sets; default 0.1 if `Pseudobulk_mode` is T, 0.05 if F (see `crosscondition_de_threshold_defaults()`).
 - `crossconditionDE_lfc_thres` numeric; absolute LFC threshold for DEG counting and ORA; default 0 if pseudobulk, 0.25 if Wilcox.
 - `crossconditionDE_min.pct` numeric; minimum fraction of cells that express a gene, for DEG counting and ORA. It is checked in the group where the gene is higher (`pct.1` if upregulated, `pct.2` if downregulated). Comparisons that are not between two groups, such as interactions, use `pct.max`: the gene must pass in at least one of the groups that are compared. Default 0.1 if pseudobulk, 0 if Wilcox. Pass `NULL` to use mode defaults.
+- `crossconditionDE_min.cells` integer, pseudobulk only; a sample is used in the DE test of a cluster if it has at least this many cells there. Default 10. Each compared group then still needs two samples, and the model two residual degrees of freedom. Otherwise the cluster is not tested. With 1, every sample with cells is used. Samples with very few cells give noisy counts, which can cause many false DEGs.
+- A cluster that could not be tested is shown as "not tested" with the reason, in the report and in the column `not_tested` of the `_numDEGs_summary.csv` file. In the `_all.csv` file, samples that were not used in a cluster have `NA` in their count columns.
 - DEG thresholds are applied consistently via `count_crosscondition_degs()` and `filter_significant_de_results()` in the DE module, HTML report, and ORA.
 
 
@@ -443,7 +448,7 @@ Equivalent Sun Grid Engine / qsub command:
 #$ -pe smp 10
 ```
 
-Parallelization is across samples for QC, per-sample SCT/PCA, and per-sample clustering and markers, so setting `workernum` higher than the number of samples will give diminishing returns.
+Parallelization is across samples for QC, per-sample SCT/PCA, per-sample clustering and markers, and label transfer, so setting `workernum` higher than the number of samples will give diminishing returns. In label transfer, every worker needs memory for the whole reference object.
 
 
 
@@ -495,7 +500,7 @@ Re-running the pipeline into an **existing** `outdir` can skip expensive stages 
 2. **Cluster-stability auto-tuning** (when `pcs_int` / `res_int` is `"auto"`)
 3. **Integration** (loads saved Seurat / RISC objects and InPlot when present)
 
-Caches live under `{outdir}/.scdapp_resume/` and are gated by fingerprints of `sample_metadata` (Sample/Code/Condition) plus QC, per-sample, and integration parameters. **`comps` and DE/pathway/ORA settings are not part of the fingerprint** — comparative modules always re-run so HTML stays current. Changing a fingerprinted parameter invalidates that stage and all downstream stages. Stale stability `RawOuts/` are removed when the stability fingerprint no longer matches.
+Caches live under `{outdir}/.scdapp_resume/` and are gated by fingerprints of `sample_metadata` (Sample/Code/Condition), the input files (size and content, not the date), the cells that passed the filters, and the QC, per-sample, and integration parameters. A new scDAPP version also makes a stage again if that version changed what the stage holds. **`comps` and DE/pathway/ORA settings are not part of the fingerprint** — comparative modules always re-run so HTML stays current. Changing a fingerprinted parameter invalidates that stage and all downstream stages. An unfinished stability sweep in `RawOuts/` is continued only if its cells and settings are the same, and is otherwise removed.
 
 Copying a previous run into a new `outdir` (including `.scdapp_resume/`) also resumes matching stages. Sample-stage fingerprints do **not** include `integration_method`, so you can skip QC/label-transfer compute and redo integration (e.g. RISC → Harmony). Label-transfer **plots** still run: they reuse cached predictions and `m_reference`. To force a full recompute, use a **new empty** `outdir` or delete `{outdir}/.scdapp_resume/` (and optionally `multisample_integration/cluster_stability/RawOuts/` if present).
 
@@ -536,17 +541,21 @@ Integrated **cluster markers** use the `plot_assay` for each method. For SCT-bas
 
 ## Integration runtime expectations
 
-**Warning:** `RPCAIntegration` and especially `RPCAIntegration_SCT` can be **extremely slow** on Seurat v5 compared with CCA or Harmony. Timings below are from local smoke tests on the GeneSymbols fixture (2 samples, ~500 cells each); runtime scales up quickly with more samples.
+Integration of 2 samples with 500 cells each, on an M1 Max with 2 workers (Seurat 6.0.0, December 2026):
 
-| Method | Typical speed (2-sample smoke test) |
-|--------|-------------------------------------|
-| `CCAIntegration`, `HarmonyIntegration` | Fast (seconds to low minutes) |
-| `RPCAIntegration` | **Very slow** (~18 minutes observed) |
-| `CCAIntegration_SCT` | Moderate (merged `SCTransform` + CCA; much faster than RPCA SCT) |
-| `RPCAIntegration_SCT` | **Extremely slow** (~50 minutes observed) |
-| `RISC` | Fast (~1 minute for 2 samples) |
+| Method | Time |
+|--------|------|
+| `HarmonyIntegration` | 8 s |
+| `RPCAIntegration` | 9 s |
+| `CCAIntegration` | 10 s |
+| `RISC_Fast` | 14 s |
+| `CCAIntegration_SCT` | 16 s |
+| `RPCAIntegration_SCT` | 19 s |
+| `RISC` | 43 s |
 
-**Why RPCA is slow on Seurat v5:** Unlike the v4 object-list workflow, v5 `IntegrateLayers` with `RPCAIntegration` rebuilds per-layer `ScaleData` and `RunPCA` inside the integration step, while `CCAIntegration` can reuse precomputed `scale.data` on split RNA layers. On few small samples, CCA is therefore often **much faster** than RPCA. RPCA is still recommended for many batches, same platform, and more conservative alignment when those goals matter ([RPCA vignette](https://satijalab.org/seurat/articles/integration_rpca)).
+Run time grows with the number of samples and cells. In earlier versions, `RPCAIntegration_SCT` took about 50 minutes for two such samples, because of how scDAPP called Seurat. That is fixed.
+
+With many batches from the same platform, RPCA is the more conservative choice ([RPCA vignette](https://satijalab.org/seurat/articles/integration_rpca)).
 
 For quick integration checks, use `CCAIntegration` or `HarmonyIntegration`.
 
@@ -590,7 +599,7 @@ outdir/
 
 `unfiltered_Seurat_objects/` is written only when `cluster_unfiltered = TRUE`. `overrepresentation_pathway_analysis/{label}/` is written only when `run_ORA = TRUE`. `cluster_stability/` is written only when `pcs_int` or `res_int` is `"auto"`. `differential_abundance_Milo/` is written only when `run_MILO = TRUE` and `Pseudobulk_mode = TRUE`. `labeltransfer/` is written only when `use_labeltransfer = TRUE`. Object files are `.qs2` by default; `saving_algorithm = "RDS"` writes `.rds` instead.
 
-The .HTML file contains a report summarizing all steps and results of the analysis. Its **Run time** section lists wall-clock time for each code chunk in the order it ran, then the total hours for the whole report. The folders contain information including plots, marker .csv files (which can be opened with Excel), and Seurat / RISC objects which can be used for downstream analysis.
+The .HTML file contains a report summarizing all steps and results of the analysis. Its **Run time** section lists wall-clock time for each code chunk in the order it ran, then the total hours for the whole report. Its **Warnings** section lists what was left out or could not be done, such as clusters without enough samples, and the log of the run has all messages. The folders contain information including plots, marker .csv files (which can be opened with Excel), and Seurat / RISC objects which can be used for downstream analysis.
 
 Assays and layers in the integrated Seurat object at `multisample_integration/data_objects/Seurat-object_integrated.qs2` depend on `integration_method`:
 
@@ -599,7 +608,7 @@ Assays and layers in the integrated Seurat object at `multisample_integration/da
 - **predictions** assay (optional): [label transfer](https://satijalab.org/seurat/articles/integration_mapping) scores when `use_labeltransfer = TRUE`.
 
 **`integration_method = "RISC"`**
-- **Integrated_RISC** assay: `data` = batch-corrected log-normalized matrix from RISC; `counts` ≈ `expm1(data)`. Primary assay for plotting and Wilcox DE on RISC runs.
+- **Integrated_RISC** assay: `data` = batch-corrected log-normalized matrix from RISC; `counts` ≈ `expm1(data)`. Primary assay for plotting and Wilcox DE on RISC runs. The dot plots of pseudobulk DEGs show the RNA counts.
 - **RISC-object_integrated.qs2** in the same folder holds the native RISC object.
 
 **Seurat integration methods** (`CCAIntegration`, `RPCAIntegration`, `HarmonyIntegration`, `*_SCT`)

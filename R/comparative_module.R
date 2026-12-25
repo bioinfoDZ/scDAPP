@@ -1,5 +1,7 @@
 # Run composition, DE, pathways, optional ORA, and optional Milo.
 # Shared by comparative_module() and subset_module().
+# cluster_word: what the groups are called in the report, such as "subset cluster".
+# cutoffs: from .module_cutoffs().
 
 .run_comparative_stack <- function(
     obj,
@@ -7,9 +9,11 @@
     comps,
     outdir,
     grouping_variable,
+    cluster_word,
     cfg,
     Pseudobulk_mode,
     DE_test = NULL,
+    cutoffs = .module_cutoffs(Pseudobulk_mode),
     species = "Homo sapiens",
     run_pathways = TRUE,
     run_ora = FALSE,
@@ -38,20 +42,23 @@
     de_assay <- cfg$de_wilcox_assay
     de_slot <- cfg$de_wilcox_slot
   }
-  de_args <- list(
+  de_results <- de_across_conditions_module(
     sobjint = obj,
     sample_metadata = sample_metadata,
     comps = comps,
     grouping_variable = grouping_variable,
     Pseudobulk_mode = Pseudobulk_mode,
+    DE_test = if (!is.null(DE_test)) DE_test else if (isTRUE(Pseudobulk_mode)) "EdgeR-LRT" else "wilcox",
     outdir_int = outdir,
     assay = de_assay,
     slot = de_slot,
     cluster_prefix = FALSE,
-    workernum = workernum
+    crossconditionDE_padj_thres = cutoffs$padj,
+    crossconditionDE_lfc_thres = cutoffs$lfc,
+    crossconditionDE_min.pct = cutoffs$min_pct,
+    workernum = workernum,
+    crossconditionDE_min.cells = cutoffs$min_cells
   )
-  if (!is.null(DE_test)) de_args$DE_test <- DE_test
-  de_results <- do.call(de_across_conditions_module, de_args)
 
   pathways <- NULL
   if (isTRUE(run_pathways)) {
@@ -59,7 +66,7 @@
       stop("species is required when run_pathways = TRUE.", call. = FALSE)
     }
     if (!is.data.frame(de_results) || !nrow(de_results)) {
-      warning("Skipping pathways because DE returned no genes.", call. = FALSE)
+      .warn("Skipping pathways because DE returned no genes.", call. = FALSE)
     } else {
       if (verbose) message("Pathways")
       pathway_sets <- preppathways_pathwayanalysis_crosscondition_module(
@@ -73,6 +80,7 @@
         pathways = pathway_sets,
         sample_metadata = sample_metadata,
         comps = comps,
+        pathway_padj_thres = cutoffs$pathway_padj,
         workernum = workernum,
         outdir_int = outdir,
         saving_algorithm = saving_algorithm,
@@ -84,7 +92,7 @@
   ora <- NULL
   if (isTRUE(run_ora)) {
     if (is.null(pathways) && isTRUE(run_pathways)) {
-      warning("Skipping ORA because pathway preparation did not run.", call. = FALSE)
+      .warn("Skipping ORA because pathway preparation did not run.", call. = FALSE)
     } else {
       if (verbose) message("ORA")
       if (!exists("pathway_sets", inherits = FALSE)) {
@@ -100,6 +108,10 @@
         pathways = pathway_sets,
         sample_metadata = sample_metadata,
         comps = comps,
+        crossconditionDE_padj_thres = cutoffs$padj,
+        crossconditionDE_lfc_thres = cutoffs$lfc,
+        crossconditionDE_min.pct = cutoffs$min_pct,
+        pathway_padj_thres = cutoffs$pathway_padj,
         workernum = workernum,
         outdir_int = outdir
       )
@@ -109,19 +121,17 @@
   milo <- NULL
   if (isTRUE(run_milo)) {
     if (verbose) message("Milo")
-    milo_args <- list(
+    milo <- milo_neighbourhood_da_module(
       sobjint = obj,
       comps = comps,
       sample_metadata = sample_metadata,
       outdir_int = outdir,
       grouping_variable = grouping_variable,
       cluster_reduction = cfg$cluster_reduction,
-      umap_reduction = cfg$umap_reduction
+      umap_reduction = cfg$umap_reduction,
+      d = milo_d,
+      group_label = sub("^(.)", "\\U\\1", cluster_word, perl = TRUE)
     )
-    if (!is.null(milo_d) && !is.na(suppressWarnings(as.integer(milo_d)[1]))) {
-      milo_args$d <- as.integer(milo_d)[1]
-    }
-    milo <- do.call(milo_neighbourhood_da_module, milo_args)
   }
 
   list(
@@ -131,6 +141,25 @@
     ora = ora,
     milo = milo
   )
+}
+
+# The cutoffs of a module, with the defaults of the mode for those that are NULL.
+.module_cutoffs <- function(Pseudobulk_mode, padj = NULL, lfc = NULL, min_pct = NULL, min_cells = 10L, pathway_padj = 0.1) {
+  c(
+    crosscondition_de_threshold_defaults(Pseudobulk_mode, padj = padj, lfc = lfc, min_pct = min_pct),
+    list(min_cells = min_cells, pathway_padj = pathway_padj)
+  )
+}
+
+# Number of PCs that the clusters of an object were made with, for Milo: as recorded by subset_module() or the
+# pipeline. For older objects it is in the name of the cluster column, such as RISC_Louvain_npc30_res0.5.
+# NA if it is not known.
+.integration_pcs <- function(obj) {
+  recorded <- c(obj@misc$scDAPP$subset_module$pcs_int, obj@misc$scDAPP$pcs_int)
+  if (length(recorded)) return(as.integer(recorded[1]))
+  columns <- grep("^(RISC_Louvain|Integrated_.*)_npc[0-9]+_res[0-9.]+$", colnames(obj@meta.data), value = TRUE)
+  pcs <- unique(as.integer(sub("^.*_npc([0-9]+)_res.*$", "\\1", columns)))
+  if (length(pcs) == 1L) pcs else NA_integer_
 }
 
 #' Compare conditions within an existing grouping
@@ -148,8 +177,8 @@
 #'
 #' Assay, slot, and Milo reductions follow the parent integration method, read
 #' from \code{sobjint@misc$scDAPP$integration_method} unless
-#' \code{integration_method} is passed. Milo uses every column of the clustering
-#' reduction.
+#' \code{integration_method} is passed. Milo uses the PCs that the clusters of the
+#' object were made with, see \code{pcs_int}.
 #'
 #' @param sobjint Integrated Seurat object.
 #' @param sample_metadata Sample table. \code{Code} and \code{Condition} are
@@ -159,6 +188,7 @@
 #' @param outdir Output directory for the comparative run and HTML report.
 #' @param grouping_variable Metadata column that defines the groups, such as
 #'   called cell types. Results are computed within each level of this column.
+#'   Cells without a value are left out.
 #' @param sample_column Sample id column on the object. Default \code{"Code"}.
 #' @param condition_column Condition column on the object. Default \code{"Condition"}.
 #' @param integration_method Parent integration method. Default reads
@@ -179,8 +209,19 @@
 #'   \code{Dream} (\code{Dream} requires \code{variancePartition} and a
 #'   \code{(1|var)} term in \code{comps$formula}). Single-cell choices are any
 #'   \code{test.use} value from \code{Seurat::FindMarkers} except \code{roc}.
+#' @param crossconditionDE_padj_thres,crossconditionDE_lfc_thres,crossconditionDE_min.pct Cutoffs for calling
+#'   DEGs. \code{NULL} uses \code{crosscondition_de_threshold_defaults()}.
+#' @param crossconditionDE_min.cells Pseudobulk only: a sample is used in a group
+#'   of cells if it has at least this many of them. Default 10.
+#' @param pathway_padj_thres Adjusted P value cutoff for GSEA and ORA. Default 0.1.
+#' @param pcs_int Number of PCs for Milo. \code{NULL} uses the number that the
+#'   clusters of the object were made with. The pipeline records it in
+#'   \code{sobjint@misc$scDAPP}, and in older objects it is part of the name of
+#'   the cluster column.
 #' @param workernum Workers for DE and pathways.
-#' @param render_html Write \code{comparative_module_report.html} in \code{outdir}.
+#' @param render_html Write \code{comparative_module_report.html} in \code{outdir}. It has the
+#'   sections of the main pipeline report for the analyses that were run. If the
+#'   report cannot be made, a warning is given and the results are still returned.
 #' @param verbose Print progress.
 #' @param saving_algorithm \code{"qs2"} or \code{"rds"}.
 #' @return List with the object used, \code{grouping_variable}, comparative
@@ -204,8 +245,15 @@ comparative_module <- function(
     workernum = 1L,
     render_html = TRUE,
     verbose = TRUE,
-    saving_algorithm = "qs2"
+    saving_algorithm = "qs2",
+    crossconditionDE_padj_thres = NULL,
+    crossconditionDE_lfc_thres = NULL,
+    crossconditionDE_min.pct = NULL,
+    crossconditionDE_min.cells = 10L,
+    pathway_padj_thres = 0.1,
+    pcs_int = NULL
 ) {
+  .start_warning_log()
   if (missing(sobjint)) stop("Provide an integrated Seurat object.", call. = FALSE)
   if (missing(outdir) || !nzchar(as.character(outdir)[1])) {
     stop("Provide outdir.", call. = FALSE)
@@ -226,6 +274,7 @@ comparative_module <- function(
 
   saving_algorithm <- normalize_saving_algorithm(saving_algorithm)
   dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+  outdir <- normalizePath(outdir)
   workernum <- as.integer(workernum)[1]
   if (is.na(workernum) || workernum < 1L) workernum <- 1L
 
@@ -238,12 +287,33 @@ comparative_module <- function(
   if (!grouping_variable %in% colnames(obj@meta.data)) {
     stop("grouping_variable not in metadata: ", grouping_variable, call. = FALSE)
   }
+  group <- as.character(obj@meta.data[[grouping_variable]])
+  no_group <- is.na(group) | !nzchar(group)
+  if (all(no_group)) stop("No cell has a value in ", grouping_variable, ".", call. = FALSE)
+  if (any(no_group)) {
+    .warn(
+      format(sum(no_group), big.mark = ","), " of ", format(length(no_group), big.mark = ","),
+      " cells have no value in ", grouping_variable, " and are left out."
+    )
+    obj <- obj[, !no_group]
+  }
   filtered <- .subset_filter_metadata(obj, sample_metadata)
   obj <- filtered$obj
   sample_metadata <- filtered$sample_metadata
   comps <- .subset_check_comps(sample_metadata, comps, Pseudobulk_mode)
   run_milo <- .decide_milo(run_milo, comps, sample_metadata, Pseudobulk_mode)
   cfg <- resolve_integration_config(method)
+  cutoffs <- .module_cutoffs(
+    Pseudobulk_mode, crossconditionDE_padj_thres, crossconditionDE_lfc_thres, crossconditionDE_min.pct,
+    crossconditionDE_min.cells, pathway_padj_thres
+  )
+  if (is.null(pcs_int)) pcs_int <- .integration_pcs(obj)
+  if (isTRUE(run_milo) && is.na(pcs_int)) {
+    .warn(
+      "The object does not say how many PCs its clusters were made with, so Milo uses all ",
+      ncol(Seurat::Embeddings(obj, cfg$cluster_reduction)), " dimensions of ", cfg$cluster_reduction, ". Set pcs_int to change this."
+    )
+  }
   if (verbose) {
     message(
       "Comparative analysis: ", ncol(obj), " cells, ",
@@ -258,63 +328,31 @@ comparative_module <- function(
     comps = comps,
     outdir = outdir,
     grouping_variable = grouping_variable,
+    cluster_word = "cell group",
     cfg = cfg,
     Pseudobulk_mode = Pseudobulk_mode,
     DE_test = DE_test,
+    cutoffs = cutoffs,
     species = species,
     run_pathways = run_pathways,
     run_ora = run_ora,
     run_milo = run_milo,
-    milo_d = NULL,
+    milo_d = pcs_int,
     workernum = workernum,
     verbose = verbose,
     saving_algorithm = saving_algorithm
   )
 
-  dimplots <- tryCatch(
-    .subset_dimplots(obj, grouping_variable, cfg$umap_reduction),
-    error = function(e) {
-      warning("DimPlots failed: ", conditionMessage(e), call. = FALSE)
-      NULL
-    }
-  )
-
   html_path <- NULL
   if (isTRUE(render_html)) {
-    if (verbose) message("Rendering comparative HTML report")
-    n_groups <- length(unique(as.character(obj@meta.data[[grouping_variable]])))
-    report <- list(
-      method = method,
-      grouping_variable = grouping_variable,
-      n_cells = ncol(obj),
-      n_samples = nrow(sample_metadata),
-      n_groups = n_groups,
-      pseudobulk = isTRUE(Pseudobulk_mode),
-      dimplots = dimplots,
-      comparisons = .comparison_table(.resolve_comparisons(comps, sample_metadata, isTRUE(Pseudobulk_mode))),
-      composition = comparative$composition,
-      de_top = .subset_de_top_table(comparative$de_results, 10L),
-      pathways = comparative$pathways,
-      ora = comparative$ora,
-      milo = comparative$milo
-    )
-    report_rds <- file.path(outdir, "comparative_module_report_data.rds")
-    saveRDS(report, report_rds)
-    rmd <- system.file("rmd", "comparative_module_report.Rmd", package = "scDAPP")
-    if (!nzchar(rmd)) {
-      stop("Could not find inst/rmd/comparative_module_report.Rmd.", call. = FALSE)
-    }
-    html_path <- file.path(outdir, "comparative_module_report.html")
-    rmarkdown::render(
-      input = rmd,
-      output_file = basename(html_path),
-      output_dir = outdir,
-      intermediates_dir = file.path(outdir, ".knit"),
-      params = list(report_rds = normalizePath(report_rds, mustWork = TRUE)),
-      envir = new.env(parent = globalenv()),
-      quiet = !isTRUE(verbose)
-    )
-    unlink(file.path(outdir, ".knit"), recursive = TRUE)
+    html_path <- .render_module_report("comparative_module_report", c(
+      list(method = method, grouping_variable = grouping_variable),
+      .module_report_data(
+        obj, sample_metadata, comps, grouping_variable,
+        reduction = cfg$umap_reduction, cfg = cfg, Pseudobulk_mode = Pseudobulk_mode, DE_test = DE_test,
+        results = comparative, outdir = outdir, cluster_word = "cell group", cutoffs = cutoffs
+      )
+    ), outdir, verbose)
   }
 
   list(

@@ -83,6 +83,7 @@ r_package_test <- function() {
 #' @param crossconditionDE_padj_thres numeric, numeric; adjusted p value threshold for significant DE genes in cross condition DE; if `Pseudobulk_mode` is set to T default is 0.1; if `Pseudobulk_mode` is F default is 0.05
 #' @param crossconditionDE_lfc_thres numeric, absolute value of LFC threshold for significant DE genes in cross condition DE; if `Pseudobulk_mode` is T default is 0 (no minimum LFC); if `Pseudobulk_mode` is F default is 0.25
 #' @param crossconditionDE_min.pct numeric, minimum expression fraction for DEG counting and ORA (`pct.1` if up, `pct.2` if down); if `Pseudobulk_mode` is T default is 0.1; if F default is 0. Pass `NULL` to use mode defaults via `crosscondition_de_threshold_defaults()`.
+#' @param crossconditionDE_min.cells integer, for pseudobulk only; a sample is used in the DE test of a cluster if it has at least this many cells there. Default is 10. With 1, every sample with cells is used.
 #' @param pathway_padj_thres numeric, threshold for significant DE pathways via GSEA test; default is 0.1
 #' @param species string, for example 'Homo sapiens' or 'Mus musculus', default = 'Homo sapiens'; this is for pathway analysis, see `msigdbr::msigdbr_species()`
 #' @param msigdbr_cache_dir optional string, directory for cached MSigDB pathway tables prepared by `preppathways_pathwayanalysis_crosscondition_module()`. When NULL, uses `XDG_CACHE_HOME/scDAPP` if set, else `tools::R_user_dir("scDAPP", "cache")`. Falls back to a subfolder of the pipeline output directory with a warning if those locations are not writable.
@@ -103,7 +104,7 @@ r_package_test <- function() {
 #' @param pseudobulk_metadata FOR BACKWARDS COMPATIBILITY ONLY. Will be set to `sample_metadata`. string, path to a .csv file containing at least two columns: "Sample", matching exactly the sample names in `datadir`, and "Condition", giving the experiment status of that sample, such as WT or KO, Case vs Control, etc. Optionally, can provide a third column "Code" giving a nickname for each sample; this is set to "Sample_Condition" for each sample if not.
 #' @param de.test.use FOR BACKWARDS COMPATIBILITY ONLY. String, will set `Pseudobulk_mode` to TRUE if "pseudobulk_edgeR" is passed, or will set `Pseudobulk_mode` to FALSE if "wilcox" is passed.
 #'
-#' @return Returns the warnings from the pipeline
+#' @return The warnings of the pipeline as text, invisibly. They are also at the end of the report.
 #' @export
 #'
 #' @examples
@@ -211,6 +212,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
                                        crossconditionDE_padj_thres,
                                        crossconditionDE_lfc_thres,
                                        crossconditionDE_min.pct,
+                                       crossconditionDE_min.cells,
                                        pathway_padj_thres,
                                        species,
                                        msigdbr_cache_dir,
@@ -296,6 +298,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
   if(missing(crossconditionDE_padj_thres)){ crossconditionDE_padj_thres = NULL}
   if(missing(crossconditionDE_lfc_thres)){ crossconditionDE_lfc_thres = NULL}
   if(missing(crossconditionDE_min.pct)){ crossconditionDE_min.pct = NULL}
+  if(missing(crossconditionDE_min.cells)){ crossconditionDE_min.cells = 10}
   if(missing(pathway_padj_thres)){ pathway_padj_thres = 0.1}
   if(missing(species)){ species = 'Homo sapiens'}
   if(missing(msigdbr_cache_dir)){ msigdbr_cache_dir = NULL}
@@ -331,6 +334,19 @@ scRNAseq_pipeline_runner <- function(  datadir,
   if (is.null(comps)) {
     stop("Please set comps, a data frame or a path to a csv file that lists the comparisons to make.", call. = FALSE)
   }
+  if (is.null(datadir)) stop("Please set datadir, the folder with the input of each sample.", call. = FALSE)
+  if (is.null(outdir)) stop("Please set outdir, the folder for the output.", call. = FALSE)
+
+  # The report is made from inside outdir, where a relative path would point somewhere else
+  dir.create(outdir, recursive = TRUE, showWarnings = FALSE)
+  outdir <- .absolute_path(outdir)
+  datadir <- .absolute_path(datadir)
+  sample_metadata <- .absolute_path(sample_metadata)
+  comps <- .absolute_path(comps)
+  refdatapath <- .absolute_path(refdatapath)
+  m_reference <- .absolute_path(m_reference)
+  stability_outdir <- .absolute_path(stability_outdir)
+  msigdbr_cache_dir <- .absolute_path(msigdbr_cache_dir)
 
   # DE_test allow-list and required packages (same helper as preflight_comparisons())
   .check_de_test_and_packages(DE_test, Pseudobulk_mode)
@@ -402,8 +418,13 @@ scRNAseq_pipeline_runner <- function(  datadir,
   message('Placing runnable copy of .rmd file in outdir:\n',
           tmp_rmd,
           '\n\n')
-  dir.create(outdir, recursive = T)
   file.copy(rmdfile, tmp_rmd, overwrite = TRUE)
+  
+  # Print each warning when it happens. By default R waits until the end, and then shows at most 50
+  if (getOption("warn") == 0) {
+    old_warn <- options(warn = 1)
+    on.exit(options(old_warn), add = TRUE)
+  }
   
   
   
@@ -449,6 +470,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
                       crossconditionDE_padj_thres = crossconditionDE_padj_thres,
                       crossconditionDE_lfc_thres = crossconditionDE_lfc_thres,
                       crossconditionDE_min.pct = crossconditionDE_min.pct,
+                      crossconditionDE_min.cells = crossconditionDE_min.cells,
                       pathway_padj_thres = pathway_padj_thres,
                       species = species,
                       msigdbr_cache_dir = msigdbr_cache_dir,
@@ -491,7 +513,7 @@ scRNAseq_pipeline_runner <- function(  datadir,
   
   message('\n\nPipeline completed!\n\n')
   
-  return(warnings())
+  invisible(.recorded_warnings())
   
   
 }

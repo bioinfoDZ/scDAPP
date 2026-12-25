@@ -1,0 +1,75 @@
+<!-- Used by the main report and by the reports of comparative_module() and subset_module(). Needs run_MILO, milo_res, milo_spatial_fdr, Pseudobulk_mode and cluster_word. -->
+
+```{r milo_da_intro, echo=FALSE, results='asis', warning=FALSE, message=FALSE}
+milo_fdr_label <- format(milo_spatial_fdr, trim = TRUE, scientific = FALSE)
+if (isTRUE(run_MILO)) {
+  cat(sprintf("
+# Neighborhood differential abundance
+
+Several methods can test whether cell states change in abundance between conditions. This section uses one of them, Milo [(Dann et al 2022)](https://www.nature.com/articles/s41587-021-01033-z). It covers the integrated embedding with overlapping neighborhoods, counts cells from each sample in each neighborhood, and tests those counts with a sample-level negative-binomial quasi-likelihood model, the same kind of test used for pseudobulk differential expression. A cell can belong to more than one neighborhood. Because those tests overlap, significance uses the SpatialFDR, a false-discovery rate that gives less weight to a neighborhood when its cells are shared with many other neighborhoods. A neighborhood is called significant when its SpatialFDR is below %s. The graph is built once, on the integrated clustering embedding, and each comparison below is one contrast from the comps table.
+
+", milo_fdr_label))
+  if (!isTRUE(Pseudobulk_mode)) {
+    cat("
+Milo was requested, but this run does not have biological replicates (`Pseudobulk_mode` is FALSE). Neighborhood abundance testing needs replicate samples to estimate dispersion, so it was skipped. The compositional results above use the two-proportion test instead.
+
+")
+  } else if (is.null(milo_res)) {
+    cat("
+Milo did not finish. The reason: ", milo_error, "
+
+Later sections of the report were still run.
+
+", sep = "")
+  }
+}
+```
+
+```{r milo_da_size, echo=FALSE, results='asis', warning=FALSE, message=FALSE, fig.width=6.5, fig.height=5, eval=isTRUE(run_MILO) && isTRUE(Pseudobulk_mode) && !is.null(milo_res)}
+info <- milo_res$run_info
+k_note <- if (isTRUE(info$k_capped)) {
+  paste0(
+    " Automatic selection asked for 5 times the number of samples (",
+    info$k_uncapped, "), which is above milo_k_max, so k was capped at ",
+    info$k, "."
+  )
+} else if (isTRUE(info$k_auto)) {
+  " k was set automatically to 5 times the number of samples."
+} else {
+  " k was set by milo_k."
+}
+small_note <- if (info$n_samples_under_5_cells > 0) {
+  paste0(
+    " ", info$n_samples_under_5_cells,
+    " sample(s) have fewer than 5 cells, so some neighborhoods may contain fewer than 5 cells from those samples. k was not reduced to the smallest sample, because neighbors are taken from the whole dataset."
+  )
+} else {
+  ""
+}
+cat(sprintf("
+## Neighborhood size
+
+Each neighborhood is an index cell plus its nearest neighbors on the integrated graph. This histogram shows how many cells fall in each neighborhood. For this run, k = %s and the graph used %s dimensions of the clustering embedding, giving %s neighborhoods across %s cells and %s samples.%s%s Neighborhoods start from a random %s%% of the cells: 10%% in smaller datasets, and 5%% from 30,000 cells on, as Milo's guide suggests. Neighborhoods that are much smaller than k are usually at the edge of the embedding. The count matrix and run settings are saved in `differential_abundance_Milo/`.
+
+", info$k, info$d, info$n_nhoods, info$n_cells, info$n_samples, k_note, small_note, 100 * info$prop))
+print(milo_res$size_plot)
+cat("\n\n")
+scDAPP:::.say("The full neighborhood-by-sample count matrix is `nhood_counts.csv`. The full cell-overlap table of every neighborhood against the integrated clusters is `nhood_cluster_overlap.csv`. A cell in several neighborhoods is counted once in each, so those totals exceed the number of cells.
+
+", cluster_word)
+```
+
+```{r milo_da_comparisons, echo=FALSE, results='asis', warning=FALSE, message=FALSE, eval=isTRUE(run_MILO) && isTRUE(Pseudobulk_mode) && !is.null(milo_res)}
+milo_child <- system.file("rmd", "milo_comparison_section.Rmd", package = "scDAPP")
+if (!nzchar(milo_child)) {
+  stop("Could not find inst/rmd/milo_comparison_section.Rmd", call. = FALSE)
+}
+for (milo_lab in names(milo_res$comparisons)) {
+  one <- milo_res$comparisons[[milo_lab]]
+  chunk_id <- gsub("[^A-Za-z0-9]+", "_", milo_lab)
+  child_txt <- knitr::knit_expand(milo_child, chunk_id = chunk_id)
+  cat(knitr::knit_child(text = child_txt, envir = environment(), quiet = TRUE))
+}
+rm(milo_res, info, one)
+invisible(gc(full = TRUE, reset = FALSE, verbose = FALSE))
+```

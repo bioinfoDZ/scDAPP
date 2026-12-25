@@ -4,7 +4,7 @@
 \alias{.risc_fast_knn_graph}
 \title{Louvain neighbour graph as \code{RISC::scCluster(method = "louvain")} builds it.}
 \usage{
-.risc_fast_knn_graph(embedding, neighbor = 10L, algorithm = "kd_tree")
+.risc_fast_knn_graph(embedding, neighbor = 10L)
 }
 \description{
 Build once per embedding and pass to \code{.risc_fast_louvain()} for each

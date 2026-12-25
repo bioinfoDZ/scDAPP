@@ -21,6 +21,7 @@
 The reference SVD and projection are computed once (at \code{svd_nv}) and
 reused for every PC count of this RISC object list. \code{integrate_at_pcs}
 returns the embedding and its neighbour graph, so each resolution only
-reruns Louvain.
+reruns Louvain. The RISC objects are not kept: remove them in the caller too,
+because the neighbour search takes long and does not need them.
 }
 \keyword{internal}
